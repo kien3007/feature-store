@@ -1,0 +1,1271 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feature Store với Feast &amp; fsmon</title>
+<style>
+/* ============================================================
+   Hệ thống thiết kế: khung 1280×720, một thang cỡ chữ, một thang khoảng cách
+   ============================================================ */
+:root {
+  /* Màu */
+  --bg: #e6e9ef;
+  --slide: #ffffff;
+  --ink: #14181f;
+  --ink-2: #434b56;
+  --ink-3: #6b7480;
+  --line: #dfe3ea;
+  --soft: #f5f7fa;
+  --accent: #1d4ed8;
+  --accent-soft: #eaf0ff;
+  --accent-line: #c7d7fe;
+  --teal: #0f766e;
+  --teal-soft: #e6f6f4;
+  --teal-line: #b2e3dc;
+  --purple: #6d28d9;
+  --purple-soft: #f1ebff;
+  --purple-line: #ddd6fe;
+  --amber: #b45309;
+  --amber-soft: #fef3c7;
+  --good-text: #046816;
+  --good-soft: #e4f7e8;
+  --good-line: #b7ebbf;
+  --warn-text: #7c5100;
+  --warn-soft: #fff4d6;
+  --warn-line: #fde08a;
+  --fail-text: #a31d21;
+  --fail-soft: #fde8e8;
+  --fail-line: #fecaca;
+  --code-bg: #0e141b;
+  --code-ink: #dbe3ec;
+
+  /* Chữ: 2 họ font, 7 cỡ */
+  --font: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --mono: "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, monospace;
+  --fs-display: 46px;  /* tiêu đề trang bìa */
+  --fs-h2: 30px;       /* tiêu đề slide */
+  --fs-lead: 18px;     /* câu dẫn dưới tiêu đề */
+  --fs-h3: 17px;       /* tiêu đề thẻ */
+  --fs-body: 16px;     /* nội dung chính */
+  --fs-sm: 14px;       /* nội dung trong thẻ, bảng, code */
+  --fs-xs: 12.5px;     /* nhãn, chú thích, chân trang */
+
+  /* Khoảng cách */
+  --gap: 16px;
+  --pad-x: 60px;
+  --radius: 10px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--ink); font-family: var(--font); overflow: hidden; }
+
+/* ---------- Khung trình chiếu + zoom ---------- */
+#viewport { position: fixed; inset: 0; overflow: hidden; display: flex; }
+#viewport.zoomed { overflow: auto; cursor: grab; }
+#viewport.dragging { cursor: grabbing; user-select: none; }
+#sizer { position: relative; margin: auto; flex: none; }
+#deck { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; transform-origin: 0 0; }
+
+.slide {
+  position: absolute; inset: 0; background: var(--slide); border-radius: 14px;
+  box-shadow: 0 12px 42px rgba(15, 23, 42, .14);
+  padding: 44px var(--pad-x) 56px;
+  display: none; flex-direction: column; overflow: hidden;
+}
+.slide.active { display: flex; }
+.slide::before, .slide::after {
+  position: absolute; bottom: 20px; font-size: var(--fs-xs); color: var(--ink-3);
+}
+.slide::before { content: attr(data-section); left: var(--pad-x); }
+.slide::after { content: attr(data-n); right: var(--pad-x); font-variant-numeric: tabular-nums; }
+.slide.title::before, .slide.title::after { display: none; }
+
+/* ---------- Đầu slide ---------- */
+.head-row { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); margin-bottom: 8px; }
+.kicker {
+  display: inline-flex; align-items: center; font-size: var(--fs-xs); font-weight: 700;
+  letter-spacing: .07em; text-transform: uppercase; padding: 3px 10px; border-radius: 999px;
+  color: #334155; background: #eef2f6;
+}
+.kicker.p1 { color: var(--accent); background: var(--accent-soft); }
+.kicker.p2 { color: var(--teal); background: var(--teal-soft); }
+.kicker.p3 { color: var(--purple); background: var(--purple-soft); }
+.kicker.p4 { color: var(--amber); background: var(--amber-soft); }
+.badge {
+  font-family: var(--mono); font-size: var(--fs-xs); color: var(--ink-2);
+  background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 3px 9px; white-space: nowrap;
+}
+h1 { font-size: var(--fs-display); line-height: 1.14; margin: 12px 0 14px; letter-spacing: -.6px; }
+h2 { font-size: var(--fs-h2); line-height: 1.28; margin: 0 0 8px; letter-spacing: -.35px; }
+h3 { font-size: var(--fs-h3); line-height: 1.3; margin: 0 0 8px; }
+.lead { font-size: var(--fs-lead); color: var(--ink-2); margin: 0 0 20px; line-height: 1.45; }
+
+/* ---------- Chữ ---------- */
+p, li { font-size: var(--fs-body); line-height: 1.5; margin: 0; }
+ul, ol { margin: 0; padding-left: 20px; }
+li + li { margin-top: 6px; }
+li::marker { color: var(--accent); }
+code {
+  font-family: var(--mono); font-size: .88em; background: var(--soft);
+  padding: 1px 5px; border-radius: 4px; border: 1px solid #e6e9ef; white-space: nowrap;
+}
+strong { font-weight: 650; color: var(--ink); }
+.muted { color: var(--ink-2); }
+.sm, .sm p, .sm li { font-size: var(--fs-sm); line-height: 1.45; }
+.sm li + li { margin-top: 5px; }
+.note, .card p.note { font-size: var(--fs-xs); color: var(--ink-3); line-height: 1.4; }
+
+/* ---------- Bố cục ---------- */
+.body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--gap); }
+.body.grid { display: grid; grid-template-rows: minmax(0, 1fr); }
+.grid { display: grid; gap: var(--gap); }
+.g2 { grid-template-columns: 1fr 1fr; }
+.g3 { grid-template-columns: repeat(3, 1fr); }
+.g4 { grid-template-columns: repeat(4, 1fr); }
+.split { grid-template-columns: 1.6fr 1fr; }
+.stack { display: flex; flex-direction: column; gap: var(--gap); min-height: 0; }
+.fill { flex: 1; min-height: 0; }
+.grid.fill { grid-template-rows: minmax(0, 1fr); }
+
+/* ---------- Thẻ ---------- */
+.card { background: var(--soft); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; min-height: 0; }
+.card p, .card li { font-size: var(--fs-body); line-height: 1.45; color: var(--ink-2); }
+.card li + li { margin-top: 5px; }
+.card > * + * { margin-top: 8px; }
+.card > h3 + * { margin-top: 0; }
+.card.accent { background: var(--accent-soft); border-color: var(--accent-line); }
+.card.teal { background: var(--teal-soft); border-color: var(--teal-line); }
+.card.purple { background: var(--purple-soft); border-color: var(--purple-line); }
+.card.good { background: var(--good-soft); border-color: var(--good-line); }
+.card.warn { background: var(--warn-soft); border-color: var(--warn-line); }
+.card.fail { background: var(--fail-soft); border-color: var(--fail-line); }
+.card.plain { background: #fff; }
+
+.stat { background: var(--soft); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
+.stat .label { font-size: var(--fs-sm); color: var(--ink-2); font-weight: 500; }
+.stat .value { font-size: 36px; font-weight: 700; letter-spacing: -.5px; margin: 2px 0; font-variant-numeric: tabular-nums; }
+.stat .note { margin-top: 0; }
+
+/* ---------- Bảng ---------- */
+table { border-collapse: collapse; width: 100%; font-size: var(--fs-sm); line-height: 1.4; }
+th {
+  text-align: left; font-weight: 650; color: var(--ink-2); font-size: var(--fs-xs);
+  padding: 6px 10px; border-bottom: 1.5px solid var(--line); background: var(--soft);
+}
+td { padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr:last-child td { border-bottom: none; }
+.card table th { background: transparent; }
+
+/* ---------- Trạng thái: luôn có ký hiệu + chữ ---------- */
+.pill { display: inline-flex; align-items: center; gap: 5px; padding: 1px 9px; border-radius: 999px; font-size: var(--fs-xs); font-weight: 650; white-space: nowrap; }
+.pill.pass { background: var(--good-soft); color: var(--good-text); }
+.pill.pass::before { content: "✓"; }
+.pill.warn { background: var(--warn-soft); color: var(--warn-text); }
+.pill.warn::before { content: "!"; font-weight: 800; }
+.pill.fail { background: var(--fail-soft); color: var(--fail-text); }
+.pill.fail::before { content: "✕"; }
+.pill.info { background: var(--accent-soft); color: var(--accent); }
+.pill.info::before { content: "i"; font-weight: 800; }
+
+/* ---------- Code ---------- */
+.term {
+  background: var(--code-bg); color: var(--code-ink); border-radius: var(--radius);
+  padding: 14px 18px; font-family: var(--mono); font-size: 13px; line-height: 1.55;
+  white-space: pre; overflow: hidden; min-height: 0;
+}
+.term .c { color: #8792a0; }
+.term .k { color: #7dd3fc; }
+.term .s { color: #86efac; }
+.term .w { color: #fcd34d; }
+.term .r { color: #fca5a5; }
+
+/* ---------- Ảnh chụp: bấm để phóng to ---------- */
+.shot {
+  border-radius: var(--radius); border: 1px solid var(--line); overflow: hidden; background: #fff;
+  min-height: 0; display: flex; align-items: center; justify-content: center; padding: 4px; position: relative;
+}
+.shot img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; }
+.shot::after {
+  content: "⤢ bấm để phóng to"; position: absolute; right: 8px; bottom: 8px; font-size: 11.5px;
+  color: #fff; background: rgba(20, 24, 31, .62); padding: 2px 8px; border-radius: 999px; pointer-events: none;
+}
+.shot-col { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+
+/* ---------- Trang bìa ---------- */
+.slide.title {
+  justify-content: center; padding: 60px 80px;
+  background: radial-gradient(circle at 90% 15%, #e8efff 0%, #f7f9fc 42%, #ffffff 100%);
+}
+.title .sub { font-size: 19px; color: var(--ink-2); max-width: 940px; line-height: 1.5; }
+.title .subtitle { display: block; font-size: 30px; font-weight: 600; color: var(--ink-2); margin-top: 6px; letter-spacing: -.3px; }
+.title .pillars { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 28px; }
+.title .pillar { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
+.title .pillar .num { font-size: var(--fs-xs); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 4px; }
+.title .pillar strong { display: block; font-size: 16px; margin-bottom: 4px; }
+.title .pillar span { font-size: var(--fs-sm); color: var(--ink-2); line-height: 1.4; display: block; }
+.title .tags { display: flex; gap: 8px; margin-top: 22px; flex-wrap: wrap; }
+.title .tags span { background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; font-size: var(--fs-sm); color: var(--ink-2); }
+.title .meta { margin-top: 22px; font-size: var(--fs-sm); color: var(--ink-3); }
+
+svg text { font-family: var(--font); }
+
+/* ---------- Điều khiển ---------- */
+#nav {
+  position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 2px; align-items: center;
+  background: rgba(255, 255, 255, .95); border: 1px solid var(--line); border-radius: 999px;
+  padding: 4px 8px; box-shadow: 0 4px 18px rgba(0, 0, 0, .1); opacity: 0; transition: opacity .25s; z-index: 20;
+}
+body:hover #nav, #nav:focus-within { opacity: 1; }
+#nav button { border: 0; background: transparent; font: inherit; font-size: 14px; padding: 6px 10px; border-radius: 999px; cursor: pointer; color: var(--ink); }
+#nav button:hover { background: var(--soft); }
+#nav .sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
+#nav .count, #nav .zoomv { font-size: 13px; color: var(--ink-2); min-width: 56px; text-align: center; font-variant-numeric: tabular-nums; }
+#progress { position: fixed; left: 0; top: 0; height: 3px; background: var(--accent); transition: width .2s; z-index: 30; }
+
+.overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, .5); display: none; z-index: 50; }
+.overlay.open { display: grid; place-items: center; }
+#toc-box {
+  background: #fff; width: 780px; max-width: 92vw; max-height: 84vh; border-radius: 14px;
+  padding: 22px 26px; box-shadow: 0 20px 50px rgba(0, 0, 0, .22); overflow-y: auto;
+}
+#toc-box h3 { font-size: 18px; margin-bottom: 12px; }
+#toc-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.toc-item {
+  text-align: left; border: 1px solid var(--line); background: var(--soft); border-radius: 8px;
+  padding: 8px 11px; cursor: pointer; font: inherit; font-size: 13.5px; color: var(--ink);
+}
+.toc-item:hover, .toc-item.current { border-color: var(--accent); background: var(--accent-soft); }
+.toc-item small { display: block; font-size: 11.5px; color: var(--ink-3); }
+.keys { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-2); line-height: 1.8; }
+.keys kbd { font-family: var(--mono); font-size: 12px; background: var(--soft); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; }
+
+#lightbox { background: rgba(10, 12, 16, .88); overflow: auto; }
+#lightbox.open { display: flex; }
+#lightbox img { margin: auto; display: block; max-width: 96vw; max-height: 92vh; cursor: zoom-in; border-radius: 6px; background: #fff; }
+#lightbox.full img { max-width: none; max-height: none; cursor: zoom-out; }
+#lightbox .hint { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); color: #e5e7eb; font-size: 13px; background: rgba(0,0,0,.4); padding: 4px 12px; border-radius: 999px; }
+
+@media print {
+  @page { size: 1280px 720px; margin: 0; }
+  body { background: #fff; overflow: visible; }
+  #viewport { position: static; display: block; overflow: visible; }
+  #sizer { width: auto !important; height: auto !important; margin: 0; }
+  #deck { position: static; transform: none !important; width: 1280px; height: auto; }
+  .slide { position: relative; display: flex !important; height: 720px; border-radius: 0; box-shadow: none; break-after: page; }
+  .shot::after, #nav, #progress, .overlay { display: none !important; }
+}
+</style>
+</head>
+<body>
+<div id="progress"></div>
+<div id="viewport"><div id="sizer"><div id="deck">
+
+<!-- 1 · BÌA -->
+<section class="slide title" data-section="Trang bìa" data-title="Tổng quan dự án">
+  <div><span class="kicker">Trình bày kỹ thuật · Feature Store</span></div>
+  <h1>Feature Store với Feast &amp; <code>fsmon</code>
+    <span class="subtitle">Lập lịch, luồng dữ liệu, feature engineering và giám sát sức khỏe</span></h1>
+  <div class="sub">Feature store chạy local, tự cập nhật hằng ngày bằng Airflow 3, tính feature point-in-time bằng DuckDB SQL, cập nhật theo mô hình write–audit–publish và chấm 14 metric sức khỏe trước khi đưa dữ liệu vào online store.</div>
+  <div class="pillars">
+    <div class="pillar"><div class="num" style="color:var(--accent)">01 · Lập lịch</div><strong>Airflow 3 &amp; đồng hồ phát lại</strong><span>DAG chỉ gọi CLI, môi trường tách riêng, phát lại dữ liệu 2019</span></div>
+    <div class="pillar"><div class="num" style="color:var(--teal)">02 · Luồng dữ liệu</div><strong>Write–audit–publish</strong><span>Parquet, ghi idempotent, verify và rollback</span></div>
+    <div class="pillar"><div class="num" style="color:var(--purple)">03 · Feature engineering</div><strong>4 view · 33 feature</strong><span>SQL point-in-time, không rò rỉ dữ liệu tương lai</span></div>
+    <div class="pillar"><div class="num" style="color:var(--amber)">04 · Giám sát</div><strong>14 metric · cổng 3 tầng</strong><span>Baseline 7 snapshot sạch, Grafana, Evidently, webhook</span></div>
+  </div>
+  <div class="tags">
+    <span>Feast 0.68.0</span><span>Airflow 3.3.2</span><span>DuckDB 2.0.1</span><span>PostgreSQL 17.12</span><span>Grafana 12.4</span><span>Evidently 0.7.23</span><span>SQLite online store</span>
+  </div>
+  <div class="meta">KienNguyen · 12/2026 · github.com/kien3007/feature-store · <code>←</code> <code>→</code> chuyển slide · <code>G</code> mục lục · <code>+</code> <code>−</code> phóng to, thu nhỏ</div>
+</section>
+
+<!-- 2 · KIẾN TRÚC -->
+<section class="slide" data-section="Kiến trúc tổng thể" data-title="Bài toán và sơ đồ hệ thống">
+  <div class="head-row"><span class="kicker">Bài toán &amp; kiến trúc</span><span class="badge">4 trụ cột kỹ thuật</span></div>
+  <h2>Một luồng dữ liệu một chiều, chặn dữ liệu hỏng trước online store</h2>
+  <p class="lead">Feast quản lý registry và phục vụ feature, nhưng không tự phát hiện null tăng vọt, schema hỏng hay nguồn trễ. Cổng <code>fsmon</code> đứng trước <code>published/</code>, nên Feast chỉ thấy dữ liệu đạt chuẩn.</p>
+  <div class="body">
+  <svg viewBox="0 0 1160 410" width="1160" height="410" role="img" aria-label="Kiến trúc: feature engineering, luồng write-audit-publish, lập lịch và giám sát">
+    <defs>
+      <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#64748b"/></marker>
+      <marker id="aG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0a9f24"/></marker>
+      <marker id="aR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/></marker>
+      <marker id="aB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1d4ed8"/></marker>
+    </defs>
+    <g font-size="12.5" fill="#14181f">
+    <rect x="0" y="4" width="215" height="190" rx="12" fill="#f1ebff" stroke="#d8b4fe"/>
+    <text x="14" y="26" font-size="12" font-weight="700" fill="#6d28d9">03 · FEATURE ENGINEERING</text>
+    <rect x="230" y="4" width="930" height="190" rx="12" fill="#e6f6f4" stroke="#99f6e4"/>
+    <text x="244" y="26" font-size="12" font-weight="700" fill="#0f766e">02 · LUỒNG DỮ LIỆU (WRITE – AUDIT – PUBLISH)</text>
+    <rect x="0" y="220" width="355" height="186" rx="12" fill="#eaf0ff" stroke="#bfdbfe"/>
+    <text x="14" y="242" font-size="12" font-weight="700" fill="#1d4ed8">01 · LẬP LỊCH</text>
+    <rect x="372" y="220" width="788" height="186" rx="12" fill="#fef3c7" stroke="#fde68a"/>
+    <text x="386" y="242" font-size="12" font-weight="700" fill="#b45309">04 · GIÁM SÁT SỨC KHỎE</text>
+
+    <rect x="14" y="44" width="186" height="62" rx="9" fill="#fff" stroke="#a855f7" stroke-width="1.5"/>
+    <text x="107" y="71" text-anchor="middle" font-size="14" font-weight="700">data/raw/*.parquet</text>
+    <text x="107" y="91" text-anchor="middle" fill="#434b56">13,3 triệu giao dịch</text>
+    <rect x="14" y="122" width="186" height="56" rx="9" fill="#fff" stroke="#a855f7"/>
+    <text x="107" y="146" text-anchor="middle" font-size="14" font-weight="700">Transform DuckDB</text>
+    <text x="107" y="165" text-anchor="middle" fill="#434b56">4 view · 33 feature (&lt; T)</text>
+
+    <rect x="246" y="58" width="150" height="72" rx="9" fill="#fff" stroke="#0f766e" stroke-width="1.5"/>
+    <text x="321" y="87" text-anchor="middle" font-size="14" font-weight="700">staging/</text>
+    <text x="321" y="107" text-anchor="middle" fill="#434b56">snapshot_ts=T + manifest</text>
+    <rect x="424" y="58" width="136" height="72" rx="9" fill="#fff" stroke="#0f766e" stroke-width="1.5"/>
+    <text x="492" y="87" text-anchor="middle" font-size="14" font-weight="700">audit</text>
+    <text x="492" y="107" text-anchor="middle" fill="#434b56">14 check vs baseline</text>
+    <path d="M645,48 L710,94 L645,140 L580,94 Z" fill="#fff" stroke="#1d4ed8" stroke-width="2"/>
+    <text x="645" y="91" text-anchor="middle" font-size="14" font-weight="700" fill="#1d4ed8">Cổng</text>
+    <text x="645" y="108" text-anchor="middle" font-size="12" fill="#434b56">runner.py</text>
+    <rect x="780" y="48" width="170" height="68" rx="9" fill="#e4f7e8" stroke="#0a9f24" stroke-width="1.6"/>
+    <text x="865" y="76" text-anchor="middle" font-size="14" font-weight="700">published/</text>
+    <text x="865" y="96" text-anchor="middle" fill="#046816">offline store · idempotent</text>
+    <rect x="980" y="48" width="166" height="68" rx="9" fill="#e4f7e8" stroke="#0a9f24" stroke-width="1.6"/>
+    <text x="1063" y="76" text-anchor="middle" font-size="14" font-weight="700">Online store</text>
+    <text x="1063" y="96" text-anchor="middle" fill="#046816">SQLite · verify 300 mẫu</text>
+    <rect x="780" y="132" width="170" height="50" rx="9" fill="#fde8e8" stroke="#dc2626" stroke-width="1.5"/>
+    <text x="865" y="154" text-anchor="middle" font-size="14" font-weight="700" fill="#a31d21">quarantine/</text>
+    <text x="865" y="172" text-anchor="middle" font-size="12" fill="#434b56">chặn · online giữ bản cũ</text>
+
+    <rect x="16" y="262" width="160" height="64" rx="9" fill="#fff" stroke="#2563eb"/>
+    <text x="96" y="289" text-anchor="middle" font-size="14" font-weight="700">Airflow 3.3.2</text>
+    <text x="96" y="308" text-anchor="middle" fill="#434b56">@daily · max_active=1</text>
+    <rect x="192" y="262" width="148" height="64" rx="9" fill="#fff" stroke="#2563eb"/>
+    <text x="266" y="289" text-anchor="middle" font-size="14" font-weight="700">Đồng hồ phát lại</text>
+    <text x="266" y="308" text-anchor="middle" font-size="12" fill="#434b56">2026-11-27 → 2019-10-01</text>
+    <rect x="16" y="340" width="324" height="52" rx="9" fill="#fff" stroke="#93c5fd"/>
+    <text x="178" y="362" text-anchor="middle" font-size="13" font-weight="650">2 môi trường: Airflow ↔ /opt/fsmon-venv</text>
+    <text x="178" y="381" text-anchor="middle" font-size="12" fill="#434b56">Task chỉ gọi python -m fsmon.cli</text>
+
+    <rect x="392" y="262" width="210" height="66" rx="9" fill="#fff" stroke="#d97706"/>
+    <text x="497" y="289" text-anchor="middle" font-size="14" font-weight="700">PostgreSQL 17</text>
+    <text x="497" y="308" text-anchor="middle" fill="#434b56">snapshot_runs · snapshot_metrics</text>
+    <rect x="630" y="262" width="180" height="66" rx="9" fill="#fff" stroke="#d97706"/>
+    <text x="720" y="289" text-anchor="middle" font-size="14" font-weight="700">Grafana 12.4</text>
+    <text x="720" y="308" text-anchor="middle" fill="#434b56">3 dashboard · 3 alert rule</text>
+    <rect x="838" y="262" width="146" height="66" rx="9" fill="#fff" stroke="#d97706"/>
+    <text x="911" y="289" text-anchor="middle" font-size="14" font-weight="700">Evidently</text>
+    <text x="911" y="308" text-anchor="middle" fill="#434b56">HTML khi warn/fail</text>
+    <rect x="1008" y="262" width="138" height="66" rx="9" fill="#fff" stroke="#d97706"/>
+    <text x="1077" y="289" text-anchor="middle" font-size="14" font-weight="700">Webhook &amp; log</text>
+    <text x="1077" y="308" text-anchor="middle" fill="#434b56">:8088 · alerts.log</text>
+    <rect x="392" y="340" width="754" height="52" rx="9" fill="#fff" stroke="#fcd34d"/>
+    <text x="769" y="362" text-anchor="middle" font-size="13" font-weight="650">Baseline: trung vị 7 snapshot đã publish gần nhất (không gồm quarantine) · dưới 7 snapshot chỉ ghi info</text>
+    <text x="769" y="381" text-anchor="middle" font-size="12" fill="#434b56">Hiệu chỉnh trên 28 snapshot bình thường: 0/28 cảnh báo giả · demo tiêm lỗi: mọi lỗi blocker đều bị chặn</text>
+
+    <line x1="107" y1="106" x2="107" y2="118" stroke="#64748b" stroke-width="1.8" marker-end="url(#a1)"/>
+    <path d="M200,150 L224,150 L224,94 L242,94" fill="none" stroke="#64748b" stroke-width="1.8" marker-end="url(#a1)"/>
+    <line x1="396" y1="94" x2="420" y2="94" stroke="#64748b" stroke-width="1.8" marker-end="url(#a1)"/>
+    <line x1="560" y1="94" x2="576" y2="94" stroke="#64748b" stroke-width="1.8" marker-end="url(#a1)"/>
+    <path d="M710,94 L742,94 L742,82 L776,82" fill="none" stroke="#0a9f24" stroke-width="2.2" marker-end="url(#aG)"/>
+    <text x="744" y="72" text-anchor="middle" font-size="12" font-weight="700" fill="#046816">pass/warn</text>
+    <line x1="950" y1="82" x2="976" y2="82" stroke="#0a9f24" stroke-width="2.2" marker-end="url(#aG)"/>
+    <path d="M645,140 L645,157 L776,157" fill="none" stroke="#dc2626" stroke-width="2.2" marker-end="url(#aR)"/>
+    <text x="712" y="150" text-anchor="middle" font-size="12" font-weight="700" fill="#a31d21">blocker fail</text>
+    <path d="M1063,116 C1063,138 965,138 955,116" fill="none" stroke="#64748b" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#a1)"/>
+    <path d="M266,262 C266,204 321,198 321,134" fill="none" stroke="#1d4ed8" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#aB)"/>
+    <line x1="492" y1="130" x2="492" y2="258" stroke="#64748b" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#a1)"/>
+    <line x1="602" y1="295" x2="626" y2="295" stroke="#64748b" stroke-width="1.8" marker-end="url(#a1)"/>
+    <line x1="810" y1="295" x2="834" y2="295" stroke="#64748b" stroke-width="1.8" marker-end="url(#a1)"/>
+    <line x1="984" y1="295" x2="1004" y2="295" stroke="#64748b" stroke-width="1.8" marker-end="url(#a1)"/>
+    </g>
+  </svg>
+  </div>
+</section>
+
+<!-- 3 · AIRFLOW & MÔI TRƯỜNG -->
+<section class="slide" data-section="01 · Lập lịch &amp; điều phối" data-title="Airflow 3 và hai môi trường tách riêng">
+  <div class="head-row"><span class="kicker p1">01 · Lập lịch &amp; điều phối</span><span class="badge">airflow/Dockerfile · docker-compose.yml</span></div>
+  <h2>Airflow 3.3.2 trong Docker, tách riêng môi trường của pipeline</h2>
+  <p class="lead">Airflow kéo theo nhiều thư viện dễ xung đột với Feast 0.68 và Evidently 0.7. Một image chứa hai môi trường Python, kèm giới hạn chạy đồng thời để vừa máy 16 GB RAM.</p>
+  <div class="body grid g2">
+    <div class="stack">
+      <div class="card accent">
+        <h3>Hai môi trường Python trong một image</h3>
+        <ul>
+          <li><strong>Airflow:</strong> Python của image <code>apache/airflow:3.3.2-python3.11</code>, cài theo constraints chính thức.</li>
+          <li><strong>Pipeline:</strong> <code>/opt/fsmon-venv</code>, cài bằng <code>uv sync --frozen</code> từ <code>uv.lock</code> (Feast, DuckDB, Evidently).</li>
+          <li><strong>Mã nguồn mount sẵn:</strong> repo gắn vào <code>/opt/project</code>; sửa code không cần build lại image.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Kiểm soát tài nguyên và thứ tự chạy</h3>
+        <ul>
+          <li><code>LocalExecutor</code>, metadata DB là database <code>airflow</code> riêng trong PostgreSQL 17.</li>
+          <li><code>max_active_runs=1</code>: snapshot publish đúng thứ tự thời gian, backfill không chạy song song.</li>
+          <li><code>PARALLELISM=4</code>; DuckDB giới hạn 4 GB trong container (6 GB khi chạy native).</li>
+          <li>4 service: <code>airflow-init</code>, <code>airflow-apiserver</code> (:8080), <code>airflow-scheduler</code>, <code>airflow-dag-processor</code>.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="term"><span class="c"># docker-compose.yml · x-airflow-env</span>
+<span class="k">AIRFLOW__CORE__EXECUTOR:</span> LocalExecutor
+<span class="k">AIRFLOW__CORE__PARALLELISM:</span> "4"
+<span class="k">AIRFLOW__CORE__MAX_ACTIVE_RUNS_PER_DAG:</span> "1"
+<span class="k">AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION:</span> "False"
+
+<span class="c"># môi trường riêng của pipeline</span>
+<span class="k">FSMON_ROOT:</span> /opt/project
+<span class="k">FSMON_PYTHON:</span> <span class="s">/opt/fsmon-venv/bin/python</span>
+<span class="k">FSMON_DB_DSN:</span> postgresql+psycopg://…@postgres/fsmon
+<span class="k">FSMON_DUCKDB_MEMORY_LIMIT:</span> 4GB
+<span class="k">TZ:</span> UTC
+
+<span class="c"># airflow/Dockerfile</span>
+FROM apache/airflow:3.3.2-python3.11
+COPY pyproject.toml uv.lock ./
+ENV UV_PROJECT_ENVIRONMENT=<span class="s">/opt/fsmon-venv</span>
+RUN uv sync --frozen --no-dev --no-install-project</div>
+  </div>
+</section>
+
+<!-- 4 · DAG & ĐỒNG HỒ PHÁT LẠI -->
+<section class="slide" data-section="01 · Lập lịch &amp; điều phối" data-title="DAG snapshot_pipeline và đồng hồ phát lại">
+  <div class="head-row"><span class="kicker p1">01 · Lập lịch &amp; điều phối</span><span class="badge">dags/snapshot_pipeline.py · config/pipeline.yaml</span></div>
+  <h2>DAG chỉ gọi CLI và đồng hồ phát lại</h2>
+  <p class="lead">Mỗi lần chạy DAG ứng với đúng một <code>snapshot_ts</code>. Mọi logic nằm trong CLI <code>fsmon</code>, nên cùng một luồng chạy được trong Airflow lẫn khi test hay backfill local.</p>
+  <div class="body grid g2">
+    <div class="card">
+      <h3>Cấu trúc DAG <code>snapshot_pipeline</code></h3>
+      <div class="term">@daily · catchup=<span class="k">False</span> · max_active_runs=1 · retries=0
+
+transform ─▶ audit ─▶ <span class="k">gate()</span>
+                      ├─ pass/warn ─▶ publish ─▶ verify ─┐
+                      └─ fail ──────▶ quarantine ────────┴─▶ report
+                                        <span class="c">report: TriggerRule.ALL_DONE</span></div>
+      <ul>
+        <li><strong>Cổng rẽ nhánh không chứa logic:</strong> <code>gate()</code> gọi <code>fsmon decision</code>, đọc quyết định do <code>runner.py</code> ghi vào <code>manifest.json</code>.</li>
+        <li><strong>Luôn chốt run:</strong> <code>report</code> chạy với <code>ALL_DONE</code> để ghi thời gian và trạng thái cả khi bước trước lỗi.</li>
+        <li><strong>Chạy tay một mốc:</strong> trigger với conf <code>{"snapshot_ts": "…"}</code>; mặc định dùng logical date qua đồng hồ phát lại.</li>
+      </ul>
+    </div>
+    <div class="stack">
+      <div class="card accent">
+        <h3>Đồng hồ phát lại: dữ liệu 2019, lịch chạy 2026</h3>
+        <p>Dataset dừng ở 31/10/2019. <code>config/pipeline.yaml</code> ánh xạ ngày chạy thật sang ngày dữ liệu:</p>
+        <div class="term"><span class="k">snapshot_ts</span> = <span class="s">2019-10-01</span> + (logical_date − <span class="w">2026-11-27</span>)</div>
+        <table>
+          <tr><th>Chế độ</th><th>Logical date</th><th>Snapshot dữ liệu</th></tr>
+          <tr><td>Backfill 30 ngày</td><td>28/10 → 26/11/2026</td><td>01/09 → 30/09/2019</td></tr>
+          <tr><td>Lịch, ngày đầu</td><td>27/11/2026</td><td>01/10/2019</td></tr>
+          <tr><td>Lịch, ngày thứ 5</td><td>01/12/2026</td><td>05/10/2019</td></tr>
+          <tr><td>Chạy tay</td><td>conf <code>snapshot_ts</code></td><td>đúng mốc chỉ định</td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <h3>Lệnh vận hành</h3>
+        <p><code>make airflow</code> dựng stack · <code>make airflow-backfill</code> chạy 30 mốc tháng 9 · <code>make airflow-trigger SNAPSHOT=…</code></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 5 · KẾT QUẢ AIRFLOW -->
+<section class="slide" data-section="01 · Lập lịch &amp; điều phối" data-title="Kết quả vận hành Airflow">
+  <div class="head-row"><span class="kicker p1">01 · Lập lịch &amp; điều phối</span><span class="badge">chạy thật trong Docker</span></div>
+  <h2>30/30 lần backfill và 5/5 chu kỳ tự động chạy thành công</h2>
+  <p class="lead">Không có lần chạy nào cần can thiệp tay. Ảnh chụp lúc có 31 lần chạy (30 backfill và chu kỳ đầu tiên).</p>
+  <div class="body grid split">
+    <div class="shot"><img src="img/airflow_runs.png" alt="Airflow: các lần chạy snapshot_pipeline đều Success"></div>
+    <div class="stack">
+      <div class="stat"><div class="label">Backfill qua Airflow</div><div class="value" style="color:var(--good-text)">30 / 30</div><div class="note">tháng 9/2019 · 20–46 giây mỗi lần trong container</div></div>
+      <div class="stat"><div class="label">Chu kỳ @daily tự chạy</div><div class="value" style="color:var(--accent)">5 / 5</div><div class="note">27/11 → 01/12/2026 (dữ liệu 01/10 → 05/10/2019)</div></div>
+      <div class="card">
+        <h3>Quan sát khi vận hành</h3>
+        <ul>
+          <li>Task <code>quarantine</code> hiện màu hồng (skipped) vì cổng đã chọn nhánh <code>publish</code>.</li>
+          <li>5 chu kỳ: 4 <span class="pill pass">pass</span>, 1 <span class="pill warn">warn</span> ở 27/11 do <code>run_duration_s</code>, trước khi tách baseline thời gian theo môi trường.</li>
+          <li>1/30 lần backfill bị warn (<code>2019-09-22</code>, 25,96 s so với ngưỡng 22,1 s) vì máy đang chạy pytest song song.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 6 · VÒNG ĐỜI DỮ LIỆU -->
+<section class="slide" data-section="02 · Luồng dữ liệu &amp; cập nhật" data-title="Vòng đời dữ liệu 4 tầng và bước ingest">
+  <div class="head-row"><span class="kicker p2">02 · Luồng dữ liệu &amp; cập nhật</span><span class="badge">src/fsmon/ingest.py · config/pipeline.yaml</span></div>
+  <h2>Dữ liệu đi qua 4 tầng, chuẩn hóa một lần bằng DuckDB</h2>
+  <p class="lead"><code>fsmon ingest</code> chỉ chạy khi có nguồn mới: bỏ thông tin thẻ nhạy cảm và chuyển CSV sang Parquet nén Zstd, nhờ đó mỗi lần transform chỉ mất vài giây.</p>
+  <div class="body">
+  <svg viewBox="0 0 1160 150" width="1160" height="150" role="img" aria-label="4 tầng dữ liệu: dataset, raw, staging, published hoặc quarantine">
+    <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0f766e"/></marker></defs>
+    <g font-size="12.5" fill="#14181f">
+    <rect x="0" y="10" width="210" height="128" rx="10" fill="#f5f7fa" stroke="#cbd5e1"/>
+    <text x="105" y="36" text-anchor="middle" font-size="14" font-weight="700">1 · dataset/ (CSV, JSON)</text>
+    <text x="105" y="60" text-anchor="middle" fill="#434b56">13.305.915 giao dịch</text>
+    <text x="105" y="80" text-anchor="middle" fill="#434b56">2.000 khách · 6.146 thẻ</text>
+    <text x="105" y="100" text-anchor="middle" fill="#434b56">109 mã MCC · nhãn fraud</text>
+    <text x="105" y="122" text-anchor="middle" font-size="12" fill="#6b7480">chỉ đọc, không sửa file gốc</text>
+    <line x1="210" y1="74" x2="252" y2="74" stroke="#0f766e" stroke-width="2" marker-end="url(#ar2)"/>
+    <text x="231" y="64" text-anchor="middle" font-size="12" font-weight="650" fill="#0f766e">ingest</text>
+
+    <rect x="256" y="10" width="215" height="128" rx="10" fill="#e6f6f4" stroke="#14b8a6"/>
+    <text x="363" y="36" text-anchor="middle" font-size="14" font-weight="700">2 · data/raw/ (Parquet)</text>
+    <text x="363" y="60" text-anchor="middle" fill="#434b56">165 MB Zstd</text>
+    <text x="363" y="80" text-anchor="middle" fill="#434b56">sắp theo event_ts</text>
+    <text x="363" y="100" text-anchor="middle" fill="#434b56">bỏ số thẻ và CVV</text>
+    <text x="363" y="122" text-anchor="middle" font-size="12" fill="#0f766e">~10 giây cho 13,3 triệu dòng</text>
+    <line x1="471" y1="74" x2="513" y2="74" stroke="#0f766e" stroke-width="2" marker-end="url(#ar2)"/>
+    <text x="492" y="64" text-anchor="middle" font-size="12" font-weight="650" fill="#0f766e">SQL</text>
+
+    <rect x="517" y="10" width="245" height="128" rx="10" fill="#eaf0ff" stroke="#3b82f6"/>
+    <text x="639" y="36" text-anchor="middle" font-size="14" font-weight="700">3 · staging/snapshot_ts=T</text>
+    <text x="639" y="60" text-anchor="middle" fill="#434b56">4 file &lt;view&gt;.parquet · 1.206 dòng</text>
+    <text x="639" y="80" text-anchor="middle" fill="#434b56">manifest.json: run_id, timings,</text>
+    <text x="639" y="100" text-anchor="middle" fill="#434b56">source_max_event_ts, gate</text>
+    <text x="639" y="122" text-anchor="middle" font-size="12" fill="#1d4ed8">vùng chờ kiểm tra trước cổng</text>
+
+    <line x1="762" y1="46" x2="812" y2="46" stroke="#0a9f24" stroke-width="2" marker-end="url(#ar2)"/>
+    <text x="787" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="#046816">pass/warn</text>
+    <rect x="816" y="8" width="344" height="64" rx="10" fill="#e4f7e8" stroke="#0a9f24"/>
+    <text x="988" y="34" text-anchor="middle" font-size="14" font-weight="700">4a · published/ → online store</text>
+    <text x="988" y="54" text-anchor="middle" fill="#046816">nơi duy nhất Feast đọc (Parquet + SQLite)</text>
+    <line x1="762" y1="108" x2="812" y2="108" stroke="#dc2626" stroke-width="2" marker-end="url(#ar2)"/>
+    <text x="787" y="98" text-anchor="middle" font-size="12" font-weight="700" fill="#a31d21">fail</text>
+    <rect x="816" y="80" width="344" height="60" rx="10" fill="#fde8e8" stroke="#dc2626"/>
+    <text x="988" y="105" text-anchor="middle" font-size="14" font-weight="700" fill="#a31d21">4b · quarantine/snapshot_ts=T</text>
+    <text x="988" y="125" text-anchor="middle" fill="#434b56">giữ nguyên hiện trường để điều tra hoặc duyệt tay</text>
+    </g>
+  </svg>
+  <div class="grid g3 fill">
+    <div class="card">
+      <h3>Chuẩn hóa khi ingest</h3>
+      <ul>
+        <li>Bỏ ký tự <code>$</code> và <code>,</code> trong cột tiền, ép về <code>DOUBLE</code>.</li>
+        <li>Đọc ngày mở thẻ và ngày hết hạn dạng <code>MM/YYYY</code> thành timestamp.</li>
+        <li>Đổi cờ <code>has_chip</code>, <code>card_on_dark_web</code> sang boolean.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Bảo mật và nhãn</h3>
+      <ul>
+        <li>Số thẻ và CVV bị <strong>bỏ ngay khi ingest</strong>, không bao giờ vào <code>raw/</code>.</li>
+        <li>Nhãn <code>train_fraud_labels.json</code> chỉ nạp khi có cờ <code>--labels</code>, dành cho mô hình hạ nguồn.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Vai trò của <code>manifest.json</code></h3>
+      <ul>
+        <li>Lưu <code>run_id</code>, <code>source_max_event_ts</code> (đo độ tươi), thời gian từng bước, lỗi đã tiêm và quyết định cổng.</li>
+        <li>Ghi nguyên tử: viết file <code>.tmp</code> rồi thay thế.</li>
+      </ul>
+    </div>
+  </div>
+  </div>
+</section>
+
+<!-- 7 · WRITE-AUDIT-PUBLISH -->
+<section class="slide" data-section="02 · Luồng dữ liệu &amp; cập nhật" data-title="Ghi idempotent vào offline store">
+  <div class="head-row"><span class="kicker p2">02 · Luồng dữ liệu &amp; cập nhật</span><span class="badge">src/fsmon/publish.py</span></div>
+  <h2>Ghi idempotent và nguyên tử vào offline store</h2>
+  <p class="lead">Chạy lại <code>fsmon publish</code> cho cùng một mốc (retry hoặc backfill) không bao giờ sinh dòng trùng, và tiến trình đọc không bao giờ thấy file ghi dở.</p>
+  <div class="body grid g2">
+    <div class="stack">
+      <div class="card teal">
+        <h3>Các bước của <code>merge_into_published()</code></h3>
+        <ol>
+          <li>Đọc snapshot mới trong <code>staging/snapshot_ts=T/&lt;view&gt;.parquet</code>.</li>
+          <li>Nếu <code>published/&lt;view&gt;.parquet</code> đã có: bỏ mọi dòng có <code>event_timestamp = T</code>.</li>
+          <li>Ghép phần còn lại với snapshot mới (<code>UNION ALL BY NAME</code>), sắp theo thời gian rồi đến <code>client_id</code>.</li>
+          <li>Ghi ra file tạm <code>&lt;view&gt;.parquet.tmp</code>, nén Zstd.</li>
+          <li>Thay file cũ bằng <code>os.replace()</code>, một thao tác nguyên tử của hệ điều hành.</li>
+        </ol>
+      </div>
+      <div class="card good">
+        <h3>Đã kiểm chứng bằng test</h3>
+        <p><code>test_publish_twice_same_snapshot_no_duplicates</code> publish cùng một mốc hai lần: số dòng không đổi và không có cặp (<code>client_id</code>, <code>event_timestamp</code>) nào bị trùng.</p>
+      </div>
+    </div>
+    <div class="term"><span class="c"># src/fsmon/publish.py (rút gọn)</span>
+<span class="k">for</span> view <span class="k">in</span> settings.views:
+    src = source_dir / f<span class="s">"{view}.parquet"</span>
+    dst = published_dir / f<span class="s">"{view}.parquet"</span>
+    tmp = dst.with_suffix(<span class="s">".parquet.tmp"</span>)
+
+    new = f<span class="s">"SELECT * FROM read_parquet({src})"</span>
+    <span class="k">if</span> dst.exists():
+        old = (f<span class="s">"SELECT * FROM read_parquet({dst}) "</span>
+               f<span class="s">"WHERE event_timestamp &lt;&gt; {T}"</span>)
+        query = f<span class="s">"{old} UNION ALL BY NAME {new}"</span>
+    <span class="k">else</span>:
+        query = new
+
+    con.execute(
+        f<span class="s">"COPY ({query} ORDER BY event_timestamp, client_id) "</span>
+        f<span class="s">"TO {tmp} (FORMAT parquet, COMPRESSION zstd)"</span>)
+    os.replace(tmp, dst)   <span class="c"># thay thế nguyên tử</span></div>
+  </div>
+</section>
+
+<!-- 8 · FEAST APPLY & MATERIALIZE -->
+<section class="slide" data-section="02 · Luồng dữ liệu &amp; cập nhật" data-title="feast apply, materialize và chống ghi đè ngược">
+  <div class="head-row"><span class="kicker p2">02 · Luồng dữ liệu &amp; cập nhật</span><span class="badge">src/fsmon/publish.py · feature_repo/</span></div>
+  <h2>Đồng bộ registry và materialize có điều kiện</h2>
+  <p class="lead">Ba quyết định giúp cập nhật Feast nhanh và an toàn: chỉ apply khi định nghĩa đổi, materialize đúng một snapshot, và không để snapshot cũ ghi đè online store.</p>
+  <div class="body grid g3">
+    <div class="card accent">
+      <h3>1 · Chỉ <code>feast apply</code> khi cần</h3>
+      <p>Chạy <code>feast apply</code> mỗi ngày là tốn thời gian khi schema không đổi.</p>
+      <ul>
+        <li>Băm SHA-256 toàn bộ <code>feature_repo/*.py</code> và <code>feature_store.yaml</code>.</li>
+        <li>So với <code>data/.feast_applied.sha256</code>; chỉ apply khi khác, hoặc khi chưa có <code>registry.db</code>.</li>
+      </ul>
+    </div>
+    <div class="card teal">
+      <h3>2 · <code>materialize</code> cửa sổ ±1 phút</h3>
+      <p><code>materialize-incremental</code> bắt đầu từ <code>now − ttl</code> (năm 2026), nên không lấy được bản ghi năm 2019.</p>
+      <ul>
+        <li>Gọi tường minh <code>materialize(T − 1 phút, T + 1 phút)</code>.</li>
+        <li>Mỗi lần đẩy đúng một snapshot vào <code>online_store.db</code>, khoảng 1 giây.</li>
+      </ul>
+    </div>
+    <div class="card warn">
+      <h3>3 · Không ghi đè ngược khi duyệt tay</h3>
+      <p>Ví dụ: <code>10-03</code> bị quarantine, <code>10-06</code> đã lên online, sau đó mới duyệt tay <code>10-03</code>.</p>
+      <ul>
+        <li>So <code>T</code> với snapshot đang phục vụ (<code>serving_snapshot()</code>).</li>
+        <li>Vì <code>T</code> cũ hơn: chỉ ghi vào <code>published/</code>, đặt <code>materialized=False</code>.</li>
+        <li>Online store giữ nguyên <code>10-06</code>.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- 9 · VERIFY & ROLLBACK -->
+<section class="slide" data-section="02 · Luồng dữ liệu &amp; cập nhật" data-title="Kiểm chứng online và tự động khôi phục">
+  <div class="head-row"><span class="kicker p2">02 · Luồng dữ liệu &amp; cập nhật</span><span class="badge">src/fsmon/verify_online.py · runner.py</span></div>
+  <h2>Kiểm chứng online sau publish và tự động khôi phục</h2>
+  <p class="lead">Ngay sau materialize, <code>fsmon verify</code> so dữ liệu đang phục vụ trong SQLite với <code>published/</code>. Lệch quá ngưỡng thì hệ thống tự gỡ snapshot và đưa online về trạng thái an toàn.</p>
+  <div class="body grid g2">
+    <div class="stack">
+      <div class="card">
+        <h3>Cách kiểm chứng</h3>
+        <ul>
+          <li><strong>Mẫu tất định:</strong> 300 entity từ <code>published/</code>, chọn theo <code>hash(client_id, ngày)</code>.</li>
+          <li><strong>So từng feature view:</strong> gọi <code>get_online_features()</code>, so từng cột; số thực so bằng <code>math.isclose</code>.</li>
+          <li><strong>Đo độ trễ:</strong> 100 lần gọi đơn lẻ qua <code>customer_risk_v1</code>, ghi <code>online_get_p95_ms</code> (khoảng 1,4 ms khi chạy native).</li>
+          <li><strong>Ngưỡng:</strong> <code>online_match_rate</code> dưới 99,9% là warn, dưới 99% là fail.</li>
+        </ul>
+      </div>
+      <div class="card fail">
+        <h3>Chi tiết trên Windows</h3>
+        <p>Windows không cho xóa file SQLite đang được tiến trình khác mở. Vì vậy <code>clear_online()</code> xóa dữ liệu trong từng bảng (<code>DELETE FROM</code>) rồi <code>restore_online()</code> nạp lại snapshot tốt gần nhất.</p>
+      </div>
+    </div>
+    <div class="card plain" style="display:flex;flex-direction:column;justify-content:center">
+      <h3>Chuỗi xử lý tự động trong <code>_failed_after_gate()</code></h3>
+      <svg viewBox="0 0 520 330" width="100%" height="330" role="img" aria-label="5 bước xử lý khi verify thất bại">
+        <defs><marker id="arR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/></marker></defs>
+        <g font-size="12.5" fill="#434b56">
+        <rect x="10" y="4" width="500" height="50" rx="8" fill="#fde8e8" stroke="#dc2626"/>
+        <text x="260" y="25" text-anchor="middle" font-size="14" font-weight="700" fill="#a31d21">1 · Publish lỗi hoặc online_match_rate dưới 99%</text>
+        <text x="260" y="44" text-anchor="middle">snapshot_runs: status = failed_after_gate, materialized = False</text>
+        <line x1="260" y1="54" x2="260" y2="70" stroke="#dc2626" stroke-width="2" marker-end="url(#arR)"/>
+        <rect x="10" y="72" width="500" height="50" rx="8" fill="#fff4d6" stroke="#eab308"/>
+        <text x="260" y="93" text-anchor="middle" font-size="14" font-weight="700" fill="#14181f">2 · Gỡ snapshot lỗi khỏi published/</text>
+        <text x="260" y="112" text-anchor="middle">remove_from_published(): bỏ mốc T, thay file nguyên tử</text>
+        <line x1="260" y1="122" x2="260" y2="138" stroke="#dc2626" stroke-width="2" marker-end="url(#arR)"/>
+        <rect x="10" y="140" width="500" height="50" rx="8" fill="#fff4d6" stroke="#eab308"/>
+        <text x="260" y="161" text-anchor="middle" font-size="14" font-weight="700" fill="#14181f">3 · Chuyển staging sang quarantine/</text>
+        <text x="260" y="180" text-anchor="middle">giữ bằng chứng để điều tra nguyên nhân lệch</text>
+        <line x1="260" y1="190" x2="260" y2="206" stroke="#dc2626" stroke-width="2" marker-end="url(#arR)"/>
+        <rect x="10" y="208" width="500" height="50" rx="8" fill="#e4f7e8" stroke="#0a9f24"/>
+        <text x="260" y="229" text-anchor="middle" font-size="14" font-weight="700" fill="#046816">4 · clear_online() rồi restore_online()</text>
+        <text x="260" y="248" text-anchor="middle">materialize lại snapshot tốt gần nhất</text>
+        <line x1="260" y1="258" x2="260" y2="274" stroke="#dc2626" stroke-width="2" marker-end="url(#arR)"/>
+        <rect x="10" y="276" width="500" height="46" rx="8" fill="#eaf0ff" stroke="#2563eb"/>
+        <text x="260" y="304" text-anchor="middle" font-size="13.5" font-weight="650" fill="#1d4ed8">5 · Ghi alerts.log mức critical, task thoát mã 1 (có test_online.py)</text>
+        </g>
+      </svg>
+    </div>
+  </div>
+</section>
+
+<!-- 10 · NGUYÊN LÝ POINT-IN-TIME -->
+<section class="slide" data-section="03 · Feature engineering" data-title="Point-in-time và DuckDB SQL">
+  <div class="head-row"><span class="kicker p3">03 · Feature engineering</span><span class="badge">src/fsmon/transform.py · tests/test_pipeline.py</span></div>
+  <h2>Feature engineering point-in-time bằng DuckDB SQL</h2>
+  <p class="lead">Toàn bộ feature viết bằng SQL, đọc thẳng Parquet theo cột. Mọi phép biến đổi giữ 3 bất biến: không rò rỉ dữ liệu tương lai, tất định, và giới hạn bộ nhớ.</p>
+  <div class="body grid g2">
+    <div class="stack">
+      <div class="card purple">
+        <h3>Quần thể và cửa sổ thời gian</h3>
+        <svg viewBox="0 0 520 124" width="100%" height="124" role="img" aria-label="Cửa sổ 90, 30, 7 ngày kết thúc trước mốc T">
+          <g font-size="12" font-weight="650">
+          <line x1="16" y1="92" x2="504" y2="92" stroke="#475569" stroke-width="2"/>
+          <line x1="400" y1="6" x2="400" y2="104" stroke="#dc2626" stroke-width="2" stroke-dasharray="4 3"/>
+          <text x="400" y="120" text-anchor="middle" font-weight="700" fill="#dc2626">T (snapshot_ts)</text>
+          <rect x="40" y="10" width="360" height="22" rx="4" fill="#ddd6fe" stroke="#7c3aed"/>
+          <text x="220" y="26" text-anchor="middle" fill="#4c1d95">RFM 90d và quần thể (~1.206 khách): [T − 90d, T)</text>
+          <rect x="250" y="38" width="150" height="22" rx="4" fill="#bae6fd" stroke="#0284c7"/>
+          <text x="325" y="54" text-anchor="middle" fill="#0c4a6e">30d: [T − 30d, T)</text>
+          <rect x="335" y="64" width="65" height="22" rx="4" fill="#bbf7d0" stroke="#16a34a"/>
+          <text x="367" y="80" text-anchor="middle" fill="#14532d">7d</text>
+          <rect x="406" y="10" width="90" height="76" rx="4" fill="#fee2e2" stroke="#fca5a5"/>
+          <text x="451" y="44" text-anchor="middle" font-weight="700" fill="#b91c1c">Không dùng</text>
+          <text x="451" y="62" text-anchor="middle" fill="#b91c1c">event_ts ≥ T</text>
+          </g>
+        </svg>
+        <p>Quần thể = khách có ít nhất 1 giao dịch trong 90 ngày trước <code>T</code>. Giao dịch (<code>event_ts &lt; T</code>) và thẻ (<code>acct_open_ts &lt; T</code>) đều bị cắt trước mốc.</p>
+      </div>
+      <div class="card">
+        <h3>Tất định và hiệu năng</h3>
+        <ul>
+          <li><strong>Không rò rỉ:</strong> test chèn giao dịch 1 triệu đô tại và sau <code>T</code>; feature 7d không đổi.</li>
+          <li><strong>Hòa tất định:</strong> <code>top_mcc_30d</code> chọn mã MCC nhỏ nhất khi bằng số lần.</li>
+          <li><strong>Bộ nhớ:</strong> không nạp 13,3 triệu dòng vào pandas; DuckDB giới hạn 6 GB, mỗi snapshot 0,3–1,3 giây.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="term"><span class="c">-- src/fsmon/transform.py (rút gọn)</span>
+<span class="k">WITH</span> tx <span class="k">AS</span> (
+  <span class="k">SELECT</span> * <span class="k">FROM</span> read_parquet(<span class="s">'data/raw/transactions.parquet'</span>)
+  <span class="k">WHERE</span> event_ts &gt;= T - INTERVAL 90 DAY
+    <span class="k">AND</span> event_ts &lt;  T            <span class="c">-- không dùng tương lai</span>
+),
+pop <span class="k">AS</span> (<span class="k">SELECT DISTINCT</span> client_id <span class="k">FROM</span> tx),
+c <span class="k">AS</span> (
+  <span class="k">SELECT</span> client_id, count(*) <span class="k">AS</span> card_cnt
+  <span class="k">FROM</span> read_parquet(<span class="s">'data/raw/cards.parquet'</span>)
+  <span class="k">WHERE</span> acct_open_ts &lt; T  <span class="c">-- thẻ mở trước T</span>
+  <span class="k">GROUP BY</span> client_id
+),
+top_mcc <span class="k">AS</span> (  <span class="c">-- hòa: lấy MCC nhỏ nhất</span>
+  <span class="k">SELECT</span> client_id, arg_max(mcc, n * 100000 - mcc) <span class="k">AS</span> top_mcc
+  <span class="k">FROM</span> mcc_cnt <span class="k">GROUP BY</span> client_id
+)
+… <span class="k">ORDER BY</span> client_id</div>
+  </div>
+</section>
+
+<!-- 11 · FEATURE VIEW 1/2 -->
+<section class="slide" data-section="03 · Feature engineering" data-title="Feature hồ sơ và hoạt động 7 ngày">
+  <div class="head-row"><span class="kicker p3">03 · Feature engineering</span><span class="badge">19 / 33 feature</span></div>
+  <h2>Hồ sơ khách hàng và hành vi ngắn hạn (7 ngày)</h2>
+  <p class="lead">Feature đổi chậm (hồ sơ, thẻ) tách khỏi feature theo cửa sổ trượt, để kiểm soát hợp đồng riêng và dùng lại cho nhiều mô hình.</p>
+  <div class="body grid g2">
+    <div class="card">
+      <h3><code>customer_profile</code> · 10 feature · không đo độ tươi</h3>
+      <table>
+        <tr><th>Feature</th><th>Kiểu · miền</th><th>Cách tính</th></tr>
+        <tr><td><code>current_age</code>, <code>credit_score</code></td><td>int64</td><td>hồ sơ khách hàng</td></tr>
+        <tr><td><code>yearly_income</code>, <code>total_debt</code></td><td>double ≥ 0</td><td>tiền đã bỏ ký tự <code>$</code></td></tr>
+        <tr><td><code>debt_to_income</code></td><td>double, nullable</td><td>nợ ÷ thu nhập (khi thu nhập &gt; 0)</td></tr>
+        <tr><td><code>num_credit_cards</code>, <code>card_cnt</code></td><td>int64</td><td>số thẻ khai báo · thẻ mở trước T</td></tr>
+        <tr><td><code>total_credit_limit</code></td><td>double ≥ 0</td><td>tổng hạn mức thẻ đang mở</td></tr>
+        <tr><td><code>avg_card_age_years</code></td><td>double, 0–60</td><td>tuổi thẻ trung bình tính tới T</td></tr>
+        <tr><td><code>gender</code></td><td>string, phân loại</td><td>chỉ đếm distinct, không tính PSI</td></tr>
+      </table>
+    </div>
+    <div class="card">
+      <h3><code>customer_activity_7d</code> · 9 feature · có đo độ tươi</h3>
+      <table>
+        <tr><th>Feature</th><th>Kiểu</th><th>Cách tính trong [T − 7d, T)</th></tr>
+        <tr><td><code>txn_cnt_7d</code></td><td>int64</td><td>số giao dịch (0 nếu không có)</td></tr>
+        <tr><td><code>amount_sum_7d</code></td><td>double</td><td>tổng tiền, âm nếu hoàn tiền nhiều</td></tr>
+        <tr><td><code>amount_mean_7d</code>, <code>amount_max_7d</code></td><td>double, nullable</td><td>trung bình · lớn nhất</td></tr>
+        <tr><td><code>refund_cnt_7d</code></td><td>int64</td><td>số giao dịch tiền âm</td></tr>
+        <tr><td><code>online_txn_rate_7d</code>, <code>chip_txn_rate_7d</code></td><td>double, 0–1</td><td>tỷ lệ kênh online · chip</td></tr>
+        <tr><td><code>error_cnt_7d</code></td><td>int64</td><td>số giao dịch có lỗi</td></tr>
+        <tr><td><code>distinct_merchant_cnt_7d</code></td><td>int64</td><td>số merchant khác nhau</td></tr>
+      </table>
+      <p class="note">LEFT JOIN với quần thể 90 ngày: khách không có giao dịch trong 7 ngày vẫn có dòng.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 12 · FEATURE VIEW 2/2 -->
+<section class="slide" data-section="03 · Feature engineering" data-title="Feature hoạt động 30 ngày và RFM 90 ngày">
+  <div class="head-row"><span class="kicker p3">03 · Feature engineering</span><span class="badge">14 / 33 feature</span></div>
+  <h2>Hành vi trung hạn (30 ngày) và RFM (90 ngày)</h2>
+  <p class="lead">Bổ sung độ biến động chi tiêu, tỷ lệ lỗi, ngành hàng ưa thích (MCC) và bộ chỉ số recency–frequency–monetary.</p>
+  <div class="body grid g2">
+    <div class="card">
+      <h3><code>customer_activity_30d</code> · 9 feature</h3>
+      <table>
+        <tr><th>Feature</th><th>Kiểu</th><th>Cách tính trong [T − 30d, T)</th></tr>
+        <tr><td><code>txn_cnt_30d</code></td><td>int64</td><td>số giao dịch</td></tr>
+        <tr><td><code>amount_sum_30d</code>, <code>amount_mean_30d</code></td><td>double</td><td>tổng · trung bình chi tiêu</td></tr>
+        <tr><td><code>amount_std_30d</code></td><td>double, nullable</td><td>độ lệch chuẩn mẫu của số tiền</td></tr>
+        <tr><td><code>refund_cnt_30d</code></td><td>int64</td><td>số lần hoàn tiền</td></tr>
+        <tr><td><code>error_rate_30d</code></td><td>double, 0–1</td><td>tỷ lệ giao dịch có lỗi</td></tr>
+        <tr><td><code>online_txn_rate_30d</code></td><td>double, 0–1</td><td>tỷ lệ kênh online</td></tr>
+        <tr><td><code>distinct_mcc_cnt_30d</code></td><td>int64</td><td>số ngành hàng khác nhau</td></tr>
+        <tr><td><code>top_mcc_30d</code></td><td>int64, phân loại</td><td>MCC dùng nhiều nhất, hòa thì lấy mã nhỏ</td></tr>
+      </table>
+    </div>
+    <div class="stack">
+      <div class="card purple">
+        <h3><code>customer_rfm_90d</code> · 5 feature · không cho phép null</h3>
+        <table>
+          <tr><th>Feature</th><th>Kiểu · miền</th><th>Ý nghĩa</th></tr>
+          <tr><td><code>days_since_last_txn</code></td><td>double, 0–90</td><td><strong>Recency:</strong> số ngày từ giao dịch cuối tới T</td></tr>
+          <tr><td><code>txn_cnt_90d</code></td><td>int64 ≥ 1</td><td><strong>Frequency:</strong> số giao dịch</td></tr>
+          <tr><td><code>amount_sum_90d</code></td><td>double</td><td><strong>Monetary:</strong> tổng giá trị</td></tr>
+          <tr><td><code>avg_ticket_90d</code></td><td>double</td><td>giá trị trung bình mỗi giao dịch</td></tr>
+          <tr><td><code>active_days_90d</code></td><td>int64, 1–90</td><td>số ngày có giao dịch</td></tr>
+        </table>
+      </div>
+      <div class="card plain">
+        <h3>Cột hệ thống ở mọi feature view</h3>
+        <p><code>client_id</code> (khóa entity, int64) · <code>event_timestamp</code> = <code>snapshot_ts</code> · <code>created_timestamp</code> = lúc chạy transform</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 13 · FEAST SERVING & HỢP ĐỒNG -->
+<section class="slide" data-section="03 · Feature engineering" data-title="Entity, TTL, feature service và hợp đồng schema">
+  <div class="head-row"><span class="kicker p3">03 · Feature engineering</span><span class="badge">feature_repo/ · config/checks.yaml</span></div>
+  <h2>Feast serving, feature service và hợp đồng schema</h2>
+  <p class="lead">Lớp lưu trữ (Parquet offline, SQLite online) tách khỏi lớp tiêu thụ theo từng mô hình (feature service). Schema được khóa bằng test chạy trong CI.</p>
+  <div class="body">
+    <div class="grid g3">
+      <div class="card">
+        <h3>Entity và store</h3>
+        <ul>
+          <li><strong>Entity</strong> <code>customer</code>, khóa <code>client_id</code> (int64).</li>
+          <li><strong>Offline:</strong> <code>file</code>, đọc <code>published/*.parquet</code>.</li>
+          <li><strong>Online:</strong> SQLite <code>online_store.db</code>, p95 ≈ 1,4 ms.</li>
+          <li><strong>Registry:</strong> <code>registry.db</code>, kiểm tra thay đổi bằng <code>feast plan</code>.</li>
+        </ul>
+      </div>
+      <div class="card purple">
+        <h3>TTL 3 ngày và tag quản trị</h3>
+        <ul>
+          <li><strong>TTL = 3 chu kỳ:</strong> lỡ 1–2 snapshot bị chặn, online vẫn trả feature hợp lệ thay vì null.</li>
+          <li><strong>Tag:</strong> <code>owner</code>, <code>domain</code>, <code>contract_version</code> trên mọi view.</li>
+          <li>Đổi ý nghĩa feature thì đổi tên hoặc tăng <code>contract_version</code>.</li>
+        </ul>
+      </div>
+      <div class="card accent">
+        <h3>2 feature service</h3>
+        <ul>
+          <li><strong><code>customer_risk_v1</code></strong> · 17 feature từ cả 4 view (5 + 5 + 4 + 3); dùng cả khi đo độ trễ.</li>
+          <li><strong><code>customer_spend_v1</code></strong> · 14 feature: toàn bộ view 30d (9) và RFM 90d (5).</li>
+        </ul>
+      </div>
+    </div>
+    <div class="grid g2 fill">
+      <div class="term"><span class="c"># config/checks.yaml · hợp đồng của từng feature</span>
+customer_rfm_90d:
+  contract_version: 1
+  freshness: true
+  features:
+    days_since_last_txn:
+      {type: <span class="k">double</span>, nullable: <span class="r">false</span>, range: [0, 90]}
+    txn_cnt_90d:
+      {type: <span class="k">int64</span>, nullable: <span class="r">false</span>, range: [1, null]}</div>
+      <div class="card good">
+        <h3>Schema và hợp đồng luôn khớp</h3>
+        <p><code>test_feast_schema_matches_contract</code> nạp <code>feature_views.py</code> và so với <code>checks.yaml</code> trên mọi PR: tên cột, kiểu (Int64 ↔ int64, Float64 ↔ double, String ↔ string), <code>contract_version</code> và TTL. CI chạy thêm <code>feast plan</code> để thấy thay đổi định nghĩa trước khi merge.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 14 · 14 METRIC & CỔNG 3 TẦNG -->
+<section class="slide" data-section="04 · Giám sát sức khỏe" data-title="14 metric và cổng 3 tầng">
+  <div class="head-row"><span class="kicker p4">04 · Giám sát sức khỏe</span><span class="badge">config/checks.yaml · src/fsmon/checks/</span></div>
+  <h2>14 metric trong 7 nhóm, cổng phân tầng blocker và advisory</h2>
+  <p class="lead">Chỉ lỗi dữ liệu và lỗi hợp đồng mới chặn. Drift chỉ cảnh báo, vì hành vi khách hàng có thể thay đổi thật và không nên làm ngừng phục vụ.</p>
+  <div class="body">
+    <table>
+      <colgroup><col style="width:11%"><col style="width:29%"><col style="width:11%"><col style="width:16%"><col style="width:17%"><col style="width:16%"></colgroup>
+      <tr><th>Nhóm</th><th>Metric</th><th>Tầng</th><th>Warn</th><th>Fail</th><th>Khi fail</th></tr>
+      <tr><td>Schema</td><td><code>schema_match</code> · <code>key_duplicate_rate</code></td><td><span class="pill fail">blocker</span></td><td>có cột lạ · —</td><td>thiếu cột, đổi kiểu · <span style="white-space:nowrap">&gt; 0</span></td><td rowspan="4" style="vertical-align:middle;background:#fff5f5"><strong>Quarantine</strong>: không publish, online giữ bản cũ</td></tr>
+      <tr><td>Khối lượng</td><td><code>row_count_change</code> · <code>entity_coverage</code></td><td><span class="pill fail">blocker</span></td><td>&gt; 20% · &lt; 98%</td><td>&gt; 50% · &lt; 90%</td></tr>
+      <tr><td>Độ tươi</td><td><code>freshness_lag</code></td><td><span class="pill fail">blocker</span></td><td>&gt; 24 giờ</td><td>&gt; 48 giờ</td></tr>
+      <tr><td>Giá trị</td><td><code>null_rate</code> · <code>inf_nan_count</code> · <code>out_of_range_rate</code></td><td><span class="pill fail">blocker</span></td><td>+5 điểm % · — · &gt; 0</td><td>+20 điểm % · &gt; 0 · <span style="white-space:nowrap">&gt; 1%</span></td></tr>
+      <tr><td>Drift</td><td><code>distinct_count</code> · <code>psi</code> · <code>mean_shift_z</code></td><td><span class="pill warn">advisory</span></td><td>= 1 · &gt; 0,10 · &gt; 3</td><td>— · &gt; 0,25 · &gt; 5</td><td rowspan="2" style="vertical-align:middle;background:#fffbeb"><strong>Vẫn publish</strong>, gắn warn, cảnh báo, sinh báo cáo</td></tr>
+      <tr><td>Vận hành</td><td><code>run_duration_s</code></td><td><span class="pill warn">advisory</span></td><td>&gt; max(2 × trung vị, <span style="white-space:nowrap">10 s)</span></td><td>—</td></tr>
+      <tr><td>Online/offline</td><td><code>online_match_rate</code> · <code>online_get_p95_ms</code></td><td><span class="pill info">sau publish</span></td><td>&lt; 99,9% · chỉ ghi nhận</td><td>&lt; 99% · —</td><td style="background:#eef4ff"><strong>Khôi phục</strong> (<code>failed_after_gate</code>)</td></tr>
+    </table>
+    <div class="grid g3">
+      <div class="card"><h3>Cùng một thang đo</h3><p>Lưu <code>value</code>, ngưỡng warn và fail cùng đơn vị (ngưỡng null đã cộng baseline), nên Grafana vẽ thẳng đường ngưỡng.</p></div>
+      <div class="card"><h3>Công thức PSI</h3><p><code>Σ (aᵢ − eᵢ) · ln(aᵢ / eᵢ)</code> trên 10 bin phân vị của baseline, thêm một bin cho null; tỷ lệ rỗng cộng 1e-4.</p></div>
+      <div class="card"><h3>Cột không cho phép null</h3><p>Feature <code>nullable: false</code> fail ngay khi có null, từ snapshot đầu tiên, không cần baseline.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- 15 · BASELINE, COLD START, POSTGRESQL -->
+<section class="slide" data-section="04 · Giám sát sức khỏe" data-title="Baseline, khởi động nguội và kho metrics">
+  <div class="head-row"><span class="kicker p4">04 · Giám sát sức khỏe</span><span class="badge">sql/schema.sql · src/fsmon/store.py</span></div>
+  <h2>Baseline sạch, khởi động nguội và kho metrics PostgreSQL</h2>
+  <p class="lead">Hệ thống phải đủ nhạy để bắt lỗi sớm, nhưng không được coi dữ liệu hỏng là bình thường, và không báo động giả lúc mới khởi chạy.</p>
+  <div class="body grid g2">
+    <div class="stack">
+      <div class="card good">
+        <h3>Baseline: 7 snapshot đã publish gần nhất</h3>
+        <ul>
+          <li>Chỉ lấy tối đa 7 snapshot <strong>đã publish</strong> trước <code>T</code>.</li>
+          <li>Snapshot bị quarantine không bao giờ vào baseline (có test), nên một chuỗi dữ liệu hỏng không kéo lệch ngưỡng.</li>
+        </ul>
+      </div>
+      <div class="card accent">
+        <h3>Khởi động nguội: dưới 7 snapshot</h3>
+        <ul>
+          <li><strong>Check tuyệt đối</strong> chặn ngay từ ngày đầu: schema, trùng khóa, độ tươi, inf/NaN, ngoài miền, null ở cột bắt buộc.</li>
+          <li><strong>Check tương đối</strong> (số dòng, độ phủ entity, PSI, mean shift, null ở cột nullable) chỉ ghi <code>info</code> kèm nhãn <code>baseline_incomplete</code>.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="stack">
+      <div class="card">
+        <h3>2 bảng và 2 view (<code>sql/schema.sql</code>)</h3>
+        <table>
+          <tr><th>Đối tượng</th><th>Vai trò</th></tr>
+          <tr><td><code>snapshot_runs</code></td><td>1 dòng mỗi lần chạy: trạng thái, health, trigger, lỗi tiêm, đã materialize chưa, người duyệt, lý do, git SHA, phiên bản Feast</td></tr>
+          <tr><td><code>snapshot_metrics</code></td><td>Dạng dài, thêm metric không cần đổi schema; chỉ mục (view, metric, snapshot_ts)</td></tr>
+          <tr><td><code>latest_snapshot_runs</code></td><td>Lần chạy mới nhất của mỗi snapshot</td></tr>
+          <tr><td><code>view_health</code></td><td>Trạng thái theo từng view (fail &gt; warn &gt; pass)</td></tr>
+        </table>
+      </div>
+      <div class="card warn">
+        <h3>Grafana chỉ hiển thị, không quyết định</h3>
+        <p>Quyết định pass/warn/fail nằm ở <code>runner.py</code> và lưu vào PostgreSQL. Tắt Grafana không ảnh hưởng tới cổng chặn.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 16 · HIỆU CHỈNH -->
+<section class="slide" data-section="04 · Giám sát sức khỏe" data-title="Hiệu chỉnh ngưỡng trên dữ liệu thật">
+  <div class="head-row"><span class="kicker p4">04 · Giám sát sức khỏe</span><span class="badge">28 snapshot · 2019-09-08 → 2019-10-05</span></div>
+  <h2>Hiệu chỉnh ngưỡng trên dữ liệu thật: 0/28 cảnh báo giả</h2>
+  <p class="lead">Ngưỡng được đo sau khi backfill, không đoán. Mục tiêu: dưới 20% snapshot bình thường bị warn.</p>
+  <div class="body grid g2">
+    <div class="stack">
+      <table>
+        <tr><th>Metric</th><th class="num">Lớn nhất quan sát</th><th class="num">Ngưỡng warn</th><th class="num">Biên an toàn</th></tr>
+        <tr><td><code>psi</code> (<code>days_since_last_txn</code>)</td><td class="num">0,022</td><td class="num">0,10</td><td class="num">~4,5×</td></tr>
+        <tr><td><code>mean_shift_z</code></td><td class="num">0,069</td><td class="num">3</td><td class="num">~43×</td></tr>
+        <tr><td><code>null_rate</code> (cột nullable)</td><td class="num">0,0017</td><td class="num">baseline + 0,05</td><td class="num">~30×</td></tr>
+        <tr><td><code>row_count_change</code></td><td class="num">0</td><td class="num">0,20</td><td class="num">—</td></tr>
+        <tr><td><code>entity_coverage</code> (nhỏ nhất)</td><td class="num">1,000</td><td class="num">0,98</td><td class="num">—</td></tr>
+      </table>
+      <div class="grid g2">
+        <div class="stat"><div class="label">Cảnh báo giả khi chạy CLI</div><div class="value" style="color:var(--good-text)">0 / 28</div><div class="note">dữ liệu sạch, baseline đủ</div></div>
+        <div class="stat"><div class="label">Warn khi backfill Airflow</div><div class="value" style="color:var(--amber)">1 / 30</div><div class="note">run_duration_s khi máy chạy pytest song song</div></div>
+      </div>
+    </div>
+    <div class="stack">
+      <div class="card warn">
+        <h3>Điều chỉnh 1 · <code>run_duration_s</code></h3>
+        <ul>
+          <li>Chỉ cộng thời gian xử lý của các bước, <strong>không tính</strong> thời gian chờ scheduler.</li>
+          <li><strong>So cùng môi trường:</strong> container đọc qua thư mục mount (11–26 s) chậm hơn native (2–3 s), nên Airflow so với Airflow, CLI so với CLI.</li>
+          <li><strong>Sàn 10 giây</strong>, tránh báo giả khi trung vị chỉ 2–3 giây.</li>
+        </ul>
+      </div>
+      <div class="card accent">
+        <h3>Điều chỉnh 2 · PSI là thước đo drift chính</h3>
+        <ul>
+          <li><code>mean_shift_z</code> chia cho độ lệch chuẩn giữa các khách hàng, vốn rất lớn với dữ liệu chi tiêu lệch phải; lỗi nhân ×3 chỉ cho z = 3,14.</li>
+          <li>Cùng lỗi đó, PSI lên 2,65, gấp 10,6 lần ngưỡng fail 0,25.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 17 · DASHBOARD -->
+<section class="slide" data-section="04 · Giám sát sức khỏe" data-title="3 dashboard Grafana sinh từ code">
+  <div class="head-row"><span class="kicker p4">04 · Giám sát sức khỏe</span><span class="badge">grafana/build_dashboards.py · localhost:3000</span></div>
+  <h2>3 dashboard Grafana sinh từ code</h2>
+  <p class="lead">Datasource, dashboard và alert rule nạp tự động khi <code>make up</code>; CI kiểm JSON khớp với generator, không sửa tay trên giao diện.</p>
+  <div class="body grid g2">
+    <div class="shot-col">
+      <div class="shot fill"><img src="img/overview.png" alt="Dashboard Tổng quan: timeline pass/warn/fail, snapshot đang phục vụ, panel cảnh báo"></div>
+      <p class="note"><strong>Tổng quan:</strong> timeline pass/warn/fail theo view, snapshot đang phục vụ (2019-10-06) và tuổi của nó, số snapshot bị chặn, 3 alert rule, 10 lần chạy gần nhất.</p>
+    </div>
+    <div class="shot-col">
+      <div class="shot fill"><img src="img/feature_detail.png" alt="Dashboard Chi tiết feature: null_rate tăng lên 30% và bảng PSI"></div>
+      <p class="note"><strong>Chi tiết feature</strong> (và <strong>Nhật ký chạy</strong>): <code>null_rate</code>, PSI, mean shift kèm đường ngưỡng; bảng PSI cao nhất (<code>amount_sum_30d</code> = 2,65); lịch sử duyệt tay, độ trễ online.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 18 · CẢNH BÁO & EVIDENTLY -->
+<section class="slide" data-section="04 · Giám sát sức khỏe" data-title="Cảnh báo nhiều lớp và báo cáo Evidently">
+  <div class="head-row"><span class="kicker p4">04 · Giám sát sức khỏe</span><span class="badge">rules.yaml · web/server.py · report.py</span></div>
+  <h2>Cảnh báo nhiều lớp và báo cáo Evidently</h2>
+  <p class="lead">Grafana gửi cảnh báo qua webhook; pipeline tự ghi log dự phòng; snapshot có vấn đề kèm báo cáo Evidently để điều tra.</p>
+  <div class="body grid" style="grid-template-columns: 1fr 1.25fr">
+    <div class="stack">
+      <div class="card">
+        <h3>3 alert rule (<code>rules.yaml</code>)</h3>
+        <ul>
+          <li><strong>Snapshot bị chặn</strong> (critical): có quarantine hoặc <code>failed_after_gate</code> trong 1 giờ.</li>
+          <li><strong>Publish kèm cảnh báo</strong> (warning): published nhưng health là warn.</li>
+          <li><strong>Pipeline ngừng publish</strong> (critical): không có snapshot mới quá 36 giờ (1,5 chu kỳ).</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Webhook và log dự phòng</h3>
+        <ul>
+          <li>Grafana gửi tới <code>fsmon-web</code>; xem tại <code>:8088/alerts.html</code>.</li>
+          <li><code>runner.py</code> luôn ghi <code>data/alerts.log</code>, kể cả khi Grafana tắt.</li>
+        </ul>
+      </div>
+      <div class="card accent">
+        <h3>Báo cáo Evidently</h3>
+        <p>Chỉ sinh cho snapshot warn hoặc fail: tóm tắt dữ liệu và drift so với baseline gộp 7 snapshot.</p>
+      </div>
+    </div>
+    <div class="grid" style="grid-template-rows: minmax(0, 1fr) minmax(0, 1fr)">
+      <div class="shot"><img src="img/alerts_received.png" alt="Cảnh báo Grafana nhận qua webhook: firing rồi resolved"></div>
+      <div class="shot"><img src="img/evidently_report.png" alt="Báo cáo Evidently của snapshot null_spike: 366 giá trị thiếu so với 0"></div>
+    </div>
+  </div>
+</section>
+
+<!-- 19 · DEMO TIÊM LỖI -->
+<section class="slide" data-section="04 · Giám sát sức khỏe" data-title="Chứng minh cổng chất lượng bằng tiêm lỗi">
+  <div class="head-row"><span class="kicker p4">04 · Giám sát sức khỏe</span><span class="badge">scripts/demo.py · src/fsmon/faults.py</span></div>
+  <h2>Kiểm chứng cổng chất lượng: 6 bước tiêm lỗi trong 57,6 giây</h2>
+  <p class="lead"><code>make demo</code> tiêm lỗi vào staging, giữa transform và audit, để chứng minh online store luôn được bảo vệ và duyệt tay vẫn an toàn.</p>
+  <div class="body grid" style="grid-template-columns: 1.08fr 1fr">
+    <div class="stack">
+      <table>
+        <tr><th>#</th><th>Lỗi tiêm</th><th>Kết quả</th><th>Check bắt được</th><th>Online store</th></tr>
+        <tr><td>1</td><td>không (10-02)</td><td><span class="pill pass">pass</span></td><td>—</td><td>cập nhật</td></tr>
+        <tr><td>2</td><td><code>null_spike</code> +30 điểm %</td><td><span class="pill fail">chặn</span></td><td><code>null_rate</code> 0,301 &gt; 0,20</td><td>giữ 10-02</td></tr>
+        <tr><td>3</td><td><code>schema_drop</code></td><td><span class="pill fail">chặn</span></td><td><code>schema_match</code> thiếu cột</td><td>giữ 10-02</td></tr>
+        <tr><td>4</td><td><code>duplicate_keys</code> 5%</td><td><span class="pill fail">chặn</span></td><td><code>key_duplicate_rate</code> 0,048</td><td>giữ 10-02</td></tr>
+        <tr><td>5</td><td><code>shift</code> ×3</td><td><span class="pill warn">warn</span></td><td><code>psi</code> 2,65 (advisory)</td><td>cập nhật</td></tr>
+        <tr><td>6</td><td>duyệt tay bước 2</td><td><span class="pill pass">published</span></td><td>lưu người duyệt, lý do</td><td>giữ 10-06</td></tr>
+      </table>
+      <div class="card">
+        <h3>Thêm 3 lỗi có sẵn (<code>make demo-fault</code>)</h3>
+        <p><code>out_of_range</code> (5% giá trị = 1,5), <code>row_drop</code> (bỏ 60% dòng: <code>row_count_change</code>, <code>entity_coverage</code>) và <code>stale</code> (nguồn trễ 3 ngày: <code>freshness_lag</code>).</p>
+      </div>
+    </div>
+    <div class="shot"><img src="img/demo_terminal.png" alt="Kết quả make demo 6 bước trong terminal"></div>
+  </div>
+</section>
+
+<!-- 20 · KIỂM THỬ & TỔNG KẾT -->
+<section class="slide" data-section="Kiểm thử &amp; tổng kết" data-title="Kiểm thử, CI và tổng kết">
+  <div class="head-row"><span class="kicker">Kiểm thử &amp; tổng kết</span><span class="badge">.github/workflows/ci.yml · tests/</span></div>
+  <h2>Kiểm thử tự động, CI và bài học kỹ thuật</h2>
+  <p class="lead">33 test chạy trên mọi PR, gồm 2 test tích hợp với Feast thật; cả 3 PR đã merge đều có CI xanh.</p>
+  <div class="body grid g2">
+    <div class="stack">
+      <div class="card good">
+        <h3>33 test và CI</h3>
+        <ul>
+          <li><strong>Feature engineering:</strong> transform tất định, không dùng dữ liệu tương lai.</li>
+          <li><strong>Cập nhật:</strong> publish lại không trùng; online giữ bản tốt khi fail; tự khôi phục; duyệt tay.</li>
+          <li><strong>Cổng:</strong> 6 lỗi blocker đều bị chặn; khởi động nguội không chặn nhầm; quarantine không vào baseline.</li>
+          <li><strong>CI:</strong> ruff · pytest · <code>feast plan</code> · JSON dashboard khớp generator.</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Khác với thiết kế ban đầu</h3>
+        <ul>
+          <li><code>materialize</code> cửa sổ ±1 phút thay cho <code>materialize-incremental</code>, vì dữ liệu ở 2019.</li>
+          <li>Khôi phục online bằng <code>DELETE</code> trong bảng thay vì xóa file (Windows khóa file).</li>
+          <li>Offline store <code>file</code> thay cho <code>duckdb</code>, để không phải thêm <code>ibis</code>.</li>
+        </ul>
+      </div>
+    </div>
+    <div class="stack">
+      <div class="card accent">
+        <h3>Tổng kết 4 trụ cột</h3>
+        <ul>
+          <li><strong>Lập lịch:</strong> Airflow 3, hai môi trường tách riêng, 30/30 backfill, 5/5 chu kỳ hằng ngày.</li>
+          <li><strong>Luồng dữ liệu:</strong> write–audit–publish nguyên tử, idempotent, có verify và khôi phục.</li>
+          <li><strong>Feature engineering:</strong> 4 view, 33 feature point-in-time bằng DuckDB SQL.</li>
+          <li><strong>Giám sát:</strong> 14 metric, cổng 3 tầng, baseline sạch, 3 dashboard, cảnh báo end-to-end.</li>
+        </ul>
+      </div>
+      <div class="term"><span class="c"># chạy lại toàn bộ từ máy sạch</span>
+uv sync &amp;&amp; make up      <span class="c"># PostgreSQL + Grafana + fsmon-web</span>
+make ingest             <span class="c"># CSV → data/raw/*.parquet</span>
+make backfill           <span class="c"># 30 snapshot tháng 9/2019</span>
+make airflow            <span class="c"># Airflow @daily, localhost:8080</span>
+make demo               <span class="c"># kịch bản tiêm lỗi</span></div>
+    </div>
+  </div>
+</section>
+
+</div></div></div>
+
+<nav id="nav" aria-label="Điều hướng slide">
+  <button id="prev" aria-label="Slide trước" title="Slide trước (←)">←</button>
+  <span class="count" id="count" title="Mục lục (G)">1 / 20</span>
+  <button id="next" aria-label="Slide sau" title="Slide sau (→)">→</button>
+  <span class="sep"></span>
+  <button id="zout" aria-label="Thu nhỏ" title="Thu nhỏ (−)">−</button>
+  <span class="zoomv" id="zoomv" title="Về vừa màn hình (0)">Vừa</span>
+  <button id="zin" aria-label="Phóng to" title="Phóng to (+)">+</button>
+  <span class="sep"></span>
+  <button id="toc-btn" aria-label="Mục lục" title="Mục lục (G)">☰</button>
+  <button id="fs" aria-label="Toàn màn hình" title="Toàn màn hình (F)">⛶</button>
+</nav>
+
+<div id="toc" class="overlay" role="dialog" aria-label="Mục lục slide">
+  <div id="toc-box">
+    <h3>Mục lục</h3>
+    <div id="toc-list"></div>
+    <div class="keys">
+      <kbd>←</kbd> <kbd>→</kbd> chuyển slide · <kbd>Home</kbd> <kbd>End</kbd> đầu, cuối · <kbd>G</kbd> mục lục · <kbd>F</kbd> toàn màn hình<br>
+      <kbd>+</kbd> <kbd>−</kbd> hoặc <kbd>Ctrl</kbd> + cuộn chuột: phóng to, thu nhỏ · <kbd>0</kbd> vừa màn hình · khi phóng to, kéo chuột hoặc cuộn để di chuyển<br>
+      Bấm vào ảnh chụp để xem cỡ lớn · <kbd>Esc</kbd> đóng
+    </div>
+  </div>
+</div>
+
+<div id="lightbox" class="overlay" role="dialog" aria-label="Xem ảnh">
+  <span class="hint">Bấm ảnh: kích thước thật ↔ vừa màn hình · Esc hoặc bấm nền để đóng</span>
+  <img alt="">
+</div>
+
+<script>
+(function () {
+  const viewport = document.getElementById("viewport");
+  const sizer = document.getElementById("sizer");
+  const deck = document.getElementById("deck");
+  const slides = Array.from(document.querySelectorAll(".slide"));
+  const count = document.getElementById("count");
+  const zoomv = document.getElementById("zoomv");
+  const progress = document.getElementById("progress");
+  const toc = document.getElementById("toc");
+  const tocList = document.getElementById("toc-list");
+  const lightbox = document.getElementById("lightbox");
+  const lbImg = lightbox.querySelector("img");
+  const W = 1280, H = 720, MARGIN = 24, ZMIN = 0.5, ZMAX = 4;
+  let cur = 0, zoom = 1;
+
+  slides.forEach((s, i) => {
+    s.setAttribute("data-n", (i + 1) + " / " + slides.length);
+    const btn = document.createElement("button");
+    btn.className = "toc-item";
+    btn.innerHTML = "<small>" + (i + 1) + " · " + (s.dataset.section || "") + "</small>" + (s.dataset.title || "Slide " + (i + 1));
+    btn.onclick = () => { show(i); toc.classList.remove("open"); };
+    tocList.appendChild(btn);
+  });
+
+  /* Zoom: 1 = vừa màn hình; lớn hơn 1 thì cuộn hoặc kéo để di chuyển */
+  function fitScale() {
+    return Math.min((window.innerWidth - 2 * MARGIN) / W, (window.innerHeight - 2 * MARGIN) / H);
+  }
+  function layout(anchor) {
+    const before = sizer.getBoundingClientRect();
+    const k = fitScale() * zoom;
+    sizer.style.width = W * k + "px";
+    sizer.style.height = H * k + "px";
+    deck.style.transform = "scale(" + k + ")";
+    viewport.classList.toggle("zoomed", zoom > 1.001);
+    zoomv.textContent = Math.abs(zoom - 1) < 0.001 ? "Vừa" : Math.round(zoom * 100) + "%";
+    if (anchor && zoom > 1.001) {
+      // giữ nguyên điểm dưới con trỏ khi phóng to, thu nhỏ
+      const fx = (anchor.x - before.left) / before.width, fy = (anchor.y - before.top) / before.height;
+      const after = sizer.getBoundingClientRect();
+      viewport.scrollLeft += after.left + fx * after.width - anchor.x;
+      viewport.scrollTop += after.top + fy * after.height - anchor.y;
+    }
+  }
+  function setZoom(z, anchor) {
+    zoom = Math.min(ZMAX, Math.max(ZMIN, z));
+    layout(anchor || { x: window.innerWidth / 2, y: window.innerHeight / 2 });
+  }
+
+  function show(i) {
+    cur = Math.max(0, Math.min(slides.length - 1, i));
+    slides.forEach((s, j) => s.classList.toggle("active", j === cur));
+    tocList.querySelectorAll(".toc-item").forEach((b, j) => b.classList.toggle("current", j === cur));
+    count.textContent = (cur + 1) + " / " + slides.length;
+    progress.style.width = ((cur + 1) / slides.length * 100) + "%";
+    if (location.hash !== "#" + (cur + 1)) history.replaceState(null, "", "#" + (cur + 1));
+  }
+  function toggleFs() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+  }
+  function openLightbox(src, alt) {
+    lbImg.src = src; lbImg.alt = alt || "";
+    lightbox.classList.remove("full");
+    lightbox.classList.add("open");
+  }
+  function closeOverlays() { toc.classList.remove("open"); lightbox.classList.remove("open"); }
+
+  document.addEventListener("keydown", (e) => {
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (lightbox.classList.contains("open")) { if (e.key === "Escape") closeOverlays(); return; }
+    if (toc.classList.contains("open")) { if (e.key === "Escape" || e.key === "g" || e.key === "G") closeOverlays(); return; }
+    if (e.key === "+" || e.key === "=") { e.preventDefault(); setZoom(zoom * 1.25); return; }
+    if (e.key === "-" || e.key === "_") { e.preventDefault(); setZoom(zoom / 1.25); return; }
+    if (e.key === "0") { e.preventDefault(); setZoom(1); return; }
+    if (ctrl) return;
+    if (["ArrowRight", "PageDown", " ", "Enter"].includes(e.key)) { e.preventDefault(); show(cur + 1); }
+    else if (["ArrowLeft", "PageUp", "Backspace"].includes(e.key)) { e.preventDefault(); show(cur - 1); }
+    else if (e.key === "Home") show(0);
+    else if (e.key === "End") show(slides.length - 1);
+    else if (e.key === "f" || e.key === "F") toggleFs();
+    else if (e.key === "g" || e.key === "G") toc.classList.add("open");
+  });
+
+  // Ctrl + cuộn chuột: phóng to quanh vị trí con trỏ (thay cho zoom của trình duyệt)
+  window.addEventListener("wheel", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || lightbox.classList.contains("open")) return;
+    e.preventDefault();
+    setZoom(zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12), { x: e.clientX, y: e.clientY });
+  }, { passive: false });
+
+  // Kéo để di chuyển khi đang phóng to
+  let drag = null;
+  viewport.addEventListener("mousedown", (e) => {
+    if (zoom <= 1.001 || e.button !== 0 || e.target.closest("img, a, button")) return;
+    drag = { x: e.clientX, y: e.clientY, l: viewport.scrollLeft, t: viewport.scrollTop };
+    viewport.classList.add("dragging");
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!drag) return;
+    viewport.scrollLeft = drag.l - (e.clientX - drag.x);
+    viewport.scrollTop = drag.t - (e.clientY - drag.y);
+  });
+  window.addEventListener("mouseup", () => { drag = null; viewport.classList.remove("dragging"); });
+
+  // Bấm ảnh chụp để xem cỡ lớn
+  deck.addEventListener("click", (e) => {
+    const img = e.target.closest(".shot img");
+    if (img) openLightbox(img.getAttribute("src"), img.alt);
+  });
+  lightbox.addEventListener("click", (e) => {
+    if (e.target === lbImg) lightbox.classList.toggle("full");
+    else closeOverlays();
+  });
+
+  document.getElementById("prev").onclick = () => show(cur - 1);
+  document.getElementById("next").onclick = () => show(cur + 1);
+  document.getElementById("zin").onclick = () => setZoom(zoom * 1.25);
+  document.getElementById("zout").onclick = () => setZoom(zoom / 1.25);
+  zoomv.onclick = () => setZoom(1);
+  document.getElementById("fs").onclick = toggleFs;
+  document.getElementById("toc-btn").onclick = () => toc.classList.toggle("open");
+  count.onclick = () => toc.classList.toggle("open");
+  toc.addEventListener("click", (e) => { if (e.target === toc) closeOverlays(); });
+
+  let x0 = null;
+  document.addEventListener("touchstart", (e) => { x0 = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
+  document.addEventListener("touchend", (e) => {
+    if (x0 === null || zoom > 1.001) return;
+    const dx = e.changedTouches[0].clientX - x0;
+    if (Math.abs(dx) > 40) show(cur + (dx < 0 ? 1 : -1));
+    x0 = null;
+  });
+
+  window.addEventListener("resize", () => layout());
+  layout();
+  show((parseInt(location.hash.slice(1), 10) || 1) - 1);
+})();
+</script>
+</body>
+</html>
