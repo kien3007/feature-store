@@ -18,7 +18,7 @@ Hai loại check:
     không được chặn snapshot (vì baseline chưa đáng tin).
 """
 
-from fsmon.db import sql_path
+from fsmon.db import table_exists, timestamptz_sql
 from fsmon.store import Metric
 
 # Các trạng thái của một metric
@@ -68,13 +68,13 @@ class CheckContext:
     Bước audit tạo một CheckContext cho mỗi view rồi truyền vào từng check.
     """
 
-    def __init__(self, settings, store, con, view, snapshot_ts, staging_path, manifest, baseline_runs):
+    def __init__(self, settings, store, conn, view, snapshot_ts, table, manifest, baseline_runs):
         self.settings = settings
         self.store = store  # kho metrics (để lấy giá trị baseline)
-        self.con = con  # kết nối DuckDB để chạy SQL
+        self.conn = conn  # kết nối PostgreSQL để chạy SQL
         self.view = view  # tên feature view, ví dụ "customer_activity_7d"
         self.snapshot_ts = snapshot_ts  # mốc snapshot đang kiểm tra
-        self.staging_path = staging_path  # file parquet của view này trong staging
+        self.table = table  # bảng staging của view này, ví dụ staging.s20191001_customer_activity_7d
         self.manifest = manifest  # nội dung manifest.json của snapshot
         self.baseline_runs = baseline_runs  # các lần chạy đã publish trước đó (tối đa 7), mới nhất trước
 
@@ -82,8 +82,8 @@ class CheckContext:
         self.contract = settings.views[view]
         # {tên feature: {type, nullable, range, ...}}
         self.features = self.contract["features"]
-        # File của view trong published/ (nơi chứa các snapshot baseline)
-        self.published_path = settings.published_dir / f"{view}.parquet"
+        # Bảng published của view (nơi chứa các snapshot baseline)
+        self.published_table = settings.published_table(view)
 
         # Check schema sẽ điền vào đây những cột có đúng tên và đúng kiểu.
         # Các check sau chỉ kiểm tra những cột này (cột sai kiểu thì bỏ qua để tránh lỗi SQL).
@@ -111,24 +111,21 @@ class CheckContext:
         return f"baseline_incomplete(n={count});{text}"
 
     def staging_table(self) -> str:
-        """Đoạn SQL để đọc file staging của view, dùng trong câu FROM."""
-        return f"read_parquet({sql_path(self.staging_path)}, hive_partitioning=false)"
+        """Tên bảng staging của view, dùng trong câu FROM."""
+        return self.table
 
     def baseline_table(self) -> str | None:
         """
-        Đoạn SQL để đọc dữ liệu baseline: các dòng trong published/ thuộc những snapshot baseline.
+        Đoạn SQL để đọc dữ liệu baseline: các dòng trong bảng published thuộc những snapshot baseline.
         Trả về None nếu chưa có baseline.
         """
-        if not self.baseline_runs or not self.published_path.exists():
+        if not self.baseline_runs or not table_exists(self.conn, self.published_table):
             return None
         timestamps = []
         for run in self.baseline_runs:
-            timestamps.append(f"TIMESTAMPTZ '{run['snapshot_ts']:%Y-%m-%d %H:%M:%S}+00'")
+            timestamps.append(timestamptz_sql(run["snapshot_ts"]))
         timestamp_list = ", ".join(timestamps)
-        return (
-            f"(SELECT * FROM read_parquet({sql_path(self.published_path)}, hive_partitioning=false) "
-            f"WHERE event_timestamp IN ({timestamp_list}))"
-        )
+        return f"(SELECT * FROM {self.published_table} WHERE event_timestamp IN ({timestamp_list})) AS baseline"
 
     def cfg(self, check_name: str) -> dict:
         """Cấu hình của một check trong checks.yaml."""

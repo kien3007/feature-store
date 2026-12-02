@@ -1,5 +1,9 @@
-# Repo Feast chạy local. Đường dẫn tương đối tính từ thư mục feature_repo/,
-# nên cùng file này dùng được trên Windows lẫn trong container Airflow.
+# Repo Feast chạy local.
+#  - offline store: PostgreSQL, bảng trong schema published (mỗi feature view một bảng)
+#  - online store : SQLite trong ../data/online_store.db
+# Thông tin kết nối PostgreSQL lấy từ biến môi trường. fsmon tự đặt các biến này
+# từ config/pipeline.yaml (hàm set_feast_environment); khi chạy lệnh `feast` bằng tay
+# thì đặt chúng trước, ví dụ qua `make plan`.
 project: fsmon
 provider: local
 registry:
@@ -10,5 +14,12 @@ online_store:
   type: sqlite
   path: ../data/online_store.db
 offline_store:
-  type: file
+  type: postgres
+  host: ${FSMON_PG_HOST}
+  port: ${FSMON_PG_PORT}
+  database: ${FSMON_PG_DB}
+  db_schema: ${FSMON_PUBLISHED_SCHEMA}
+  user: ${FSMON_PG_USER}
+  password: ${FSMON_PG_PASSWORD}
+  sslmode: disable        # PostgreSQL local không bật SSL
 entity_key_serialization_version: 3

@@ -13,7 +13,6 @@ Chọn mốc snapshot bằng một trong hai cách:
 """
 
 import json
-import warnings
 from datetime import timedelta
 
 import typer
@@ -34,12 +33,6 @@ LOGICAL_DATE_OPTION = typer.Option(None, "--logical-date", "-l", help="logical d
 # ============================================================================
 
 
-def hide_library_warnings() -> None:
-    """Ẩn các cảnh báo "deprecated" của thư viện bên ngoài (Evidently, Feast) cho đỡ rối màn hình."""
-    warnings.filterwarnings("ignore", category=DeprecationWarning)
-    warnings.filterwarnings("ignore", module=r"(evidently|litestar|feast)(\..*)?")
-
-
 def start_command():
     """Chuẩn bị trước mỗi lệnh: cấu hình log, đọc settings."""
     tasks.setup_logging()
@@ -49,15 +42,6 @@ def start_command():
 def open_store(settings) -> MetricsStore:
     """Mở kết nối tới kho metrics."""
     return MetricsStore(settings.dsn)
-
-
-def pick_snapshot(settings, snapshot_ts, logical_date):
-    """Chọn mốc snapshot từ --snapshot-ts hoặc --logical-date."""
-    if snapshot_ts:
-        return parse_snapshot_ts(snapshot_ts)
-    if logical_date:
-        return settings.snapshot_from_logical(logical_date)
-    raise typer.BadParameter("cần --snapshot-ts hoặc --logical-date")
 
 
 def print_run(run: dict) -> None:
@@ -87,15 +71,41 @@ def print_run(run: dict) -> None:
 
 @app.command("init-db")
 def init_db():
-    """Tạo bảng snapshot_runs và snapshot_metrics nếu chưa có."""
+    """Tạo bảng metrics (snapshot_runs, snapshot_metrics) và 4 schema dữ liệu nếu chưa có."""
+    from fsmon.db import connect, create_schemas
+
     settings = start_command()
     open_store(settings).init_schema()
+    conn = connect(settings)
+    create_schemas(settings, conn)
+    conn.close()
     typer.echo(f"ok: {settings.dsn.split('@')[-1]}")
+
+
+@app.command("reset-data")
+def reset_data(yes: bool = typer.Option(False, "--yes", help="xác nhận xóa")):
+    """
+    Xóa toàn bộ feature: schema staging, published, quarantine, online store và registry Feast.
+    Giữ nguyên dữ liệu gốc (schema raw) và kho metrics.
+    """
+    from fsmon.db import connect, create_schemas, execute
+
+    if not yes:
+        raise typer.BadParameter("lệnh này xóa dữ liệu; chạy lại với --yes để xác nhận")
+    settings = start_command()
+    conn = connect(settings)
+    for schema in (settings.staging_schema, settings.published_schema, settings.quarantine_schema):
+        execute(conn, f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+    create_schemas(settings, conn)
+    conn.close()
+    for file_name in ("online_store.db", "registry.db", ".feast_applied.sha256"):
+        (settings.data_dir / file_name).unlink(missing_ok=True)
+    typer.echo("đã xóa staging, published, quarantine, online store và registry")
 
 
 @app.command()
 def ingest(labels: bool = typer.Option(False, help="nạp cả train_fraud_labels.json")):
-    """Nạp file gốc vào data/raw dạng Parquet."""
+    """Nạp file gốc (CSV, JSON) vào schema raw trong PostgreSQL."""
     from fsmon.ingest import ingest as run_ingest
 
     settings = start_command()
@@ -172,11 +182,10 @@ def run(
     """Trọn chuỗi cho một snapshot: transform -> audit -> publish/quarantine -> report."""
     from fsmon.runner import run_snapshot
 
-    settings = start_command()
-    ts = pick_snapshot(settings, snapshot_ts, logical_date)
+    settings, store, ts = tasks.prepare(snapshot_ts, logical_date)
     result = run_snapshot(
         settings,
-        open_store(settings),
+        store,
         ts,
         trigger=trigger,
         fault=fault,
@@ -246,9 +255,8 @@ def inject_fault(
     """Tiêm lỗi vào snapshot đang ở staging (chạy sau transform, trước audit)."""
     from fsmon.faults import inject
 
-    settings = start_command()
-    ts = pick_snapshot(settings, snapshot_ts, logical_date)
-    label = inject(settings, open_store(settings), ts, fault, view=view, feature=feature)
+    settings, store, ts = tasks.prepare(snapshot_ts, logical_date)
+    label = inject(settings, store, ts, fault, view=view, feature=feature)
     typer.echo(label)
 
 

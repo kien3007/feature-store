@@ -2,12 +2,12 @@
 Bước PUBLISH: đưa snapshot đã qua cổng vào Feast.
 
 Các việc trong file này:
-  1. merge_into_published() : chép snapshot từ staging/ sang published/<view>.parquet
+  1. merge_into_published() : chép snapshot từ bảng staging sang bảng published.<view>
   2. ensure_applied()       : chạy `feast apply` nếu định nghĩa feature thay đổi
   3. materialize()          : đẩy snapshot vào online store (SQLite) của Feast
   4. restore_online()       : khi có sự cố, dựng lại online store từ snapshot tốt gần nhất
 
-Feast chỉ đọc dữ liệu trong published/, nên snapshot chưa qua cổng
+Feast chỉ đọc dữ liệu trong schema published, nên snapshot chưa qua cổng
 không bao giờ lọt được vào training hay serving.
 """
 
@@ -20,8 +20,9 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 
-from fsmon.db import connect, sql_path
+from fsmon.db import connect, execute, query_value, table_columns, table_exists, timestamptz_sql
 from fsmon.store import as_utc, utcnow
 
 log = logging.getLogger(__name__)
@@ -30,79 +31,84 @@ log = logging.getLogger(__name__)
 APPLY_STAMP_FILE = ".feast_applied.sha256"
 
 
-def timestamptz_sql(ts: datetime) -> str:
-    """Viết snapshot_ts thành hằng số thời gian có múi giờ trong SQL."""
-    return f"TIMESTAMPTZ '{ts:%Y-%m-%d %H:%M:%S}+00'"
+# Kiểu trong checks.yaml -> kiểu cột trong PostgreSQL
+POSTGRES_TYPES = {"int64": "bigint", "double": "double precision", "string": "text", "timestamp": "timestamptz"}
 
 
 # ============================================================================
-# 1. Ghi vào published/
+# 1. Ghi vào published
 # ============================================================================
 
 
-def merge_into_published(settings, snapshot_ts: datetime, source_dir: Path) -> dict:
+def contract_columns(settings, view: str) -> dict:
+    """Các cột của một view theo hợp đồng trong checks.yaml: {tên cột: kiểu PostgreSQL}."""
+    columns = {}
+    for column, contract_type in settings.checks["system_columns"].items():
+        columns[column] = POSTGRES_TYPES[contract_type]
+    for feature, spec in settings.views[view]["features"].items():
+        columns[feature] = POSTGRES_TYPES[spec["type"]]
+    return columns
+
+
+def create_published_table(settings, conn, view: str) -> None:
+    """Tạo bảng published.<view> theo đúng hợp đồng nếu chưa có."""
+    table = settings.published_table(view)
+    if table_exists(conn, table):
+        return
+    column_list = ", ".join(f'"{name}" {sql_type}' for name, sql_type in contract_columns(settings, view).items())
+    execute(conn, f"CREATE TABLE {table} ({column_list})")
+    # Index giúp Feast và các check tìm nhanh theo mốc thời gian và theo khách hàng
+    execute(conn, f"CREATE INDEX ON {table} (event_timestamp)")
+    execute(conn, f"CREATE INDEX ON {table} (client_id, event_timestamp)")
+
+
+def merge_into_published(settings, snapshot_ts: datetime, source_area: str = "staging") -> dict:
     """
-    Ghép snapshot mới vào published/<view>.parquet, cho từng view.
+    Chép snapshot vào bảng published.<view>, cho từng view.
 
     Cách làm để chạy lại nhiều lần vẫn không sinh dòng trùng (idempotent):
-      - lấy dữ liệu cũ, BỎ các dòng có cùng snapshot_ts (nếu trước đó đã publish mốc này)
-      - nối thêm dữ liệu mới
-      - ghi ra file tạm rồi mới thay file thật (không bao giờ để lộ file ghi dở)
+      trong MỘT transaction, xóa các dòng có cùng snapshot_ts rồi chèn dữ liệu mới.
+    Transaction đảm bảo hoặc cả hai bước cùng thành công, hoặc không có gì thay đổi,
+    nên Feast không bao giờ thấy dữ liệu ghi dở.
 
-    Trả về {tên view: số dòng của snapshot này trong published/}.
+    Chỉ chép các cột có trong hợp đồng (cột lạ ở staging, nếu có, không được đưa sang).
+    Trả về {tên view: số dòng của snapshot này trong published}.
     """
-    settings.published_dir.mkdir(parents=True, exist_ok=True)
-    con = connect(settings)
+    conn = connect(settings)
     ts = timestamptz_sql(snapshot_ts)
     rows_per_view = {}
 
     for view in settings.views:
-        new_file = source_dir / f"{view}.parquet"
-        published_file = settings.published_dir / f"{view}.parquet"
-        temp_file = published_file.with_suffix(".parquet.tmp")
-
-        new_data = f"SELECT * FROM read_parquet({sql_path(new_file)}, hive_partitioning=false)"
-        if published_file.exists():
-            old_data = (
-                f"SELECT * FROM read_parquet({sql_path(published_file)}, hive_partitioning=false) "
-                f"WHERE event_timestamp <> {ts}"
-            )
-            # UNION ALL BY NAME: nối 2 bảng theo tên cột (không phụ thuộc thứ tự cột)
-            all_data = f"{old_data} UNION ALL BY NAME {new_data}"
+        create_published_table(settings, conn, view)
+        published = settings.published_table(view)
+        if source_area == "staging":
+            source = settings.staging_table(view, snapshot_ts)
         else:
-            all_data = new_data
+            source = settings.quarantine_table(view, snapshot_ts)
 
-        con.execute(
-            f"COPY ({all_data} ORDER BY event_timestamp, client_id) "
-            f"TO {sql_path(temp_file)} (FORMAT parquet, COMPRESSION zstd)"
-        )
-        os.replace(temp_file, published_file)  # thay file: thao tác nguyên tử của hệ điều hành
+        source_columns = table_columns(conn, source)
+        columns = [column for column in contract_columns(settings, view) if column in source_columns]
+        column_list = ", ".join(f'"{column}"' for column in columns)
 
-        rows_per_view[view] = con.execute(
-            f"SELECT count(*) FROM read_parquet({sql_path(published_file)}, hive_partitioning=false) "
-            f"WHERE event_timestamp = {ts}"
-        ).fetchone()[0]
+        with conn.transaction():
+            execute(conn, f"DELETE FROM {published} WHERE event_timestamp = {ts}")
+            execute(conn, f"INSERT INTO {published} ({column_list}) SELECT {column_list} FROM {source}")
 
-    con.close()
+        rows_per_view[view] = query_value(conn, f"SELECT count(*) FROM {published} WHERE event_timestamp = {ts}")
+
+    conn.close()
     return rows_per_view
 
 
 def remove_from_published(settings, snapshot_ts: datetime) -> None:
-    """Gỡ mọi dòng của một snapshot khỏi published/ (dùng khi snapshot lỗi sau khi đã publish)."""
-    con = connect(settings)
+    """Gỡ mọi dòng của một snapshot khỏi các bảng published (dùng khi snapshot lỗi sau khi đã publish)."""
+    conn = connect(settings)
     ts = timestamptz_sql(snapshot_ts)
     for view in settings.views:
-        published_file = settings.published_dir / f"{view}.parquet"
-        if not published_file.exists():
-            continue
-        temp_file = published_file.with_suffix(".parquet.tmp")
-        con.execute(
-            f"COPY (SELECT * FROM read_parquet({sql_path(published_file)}, hive_partitioning=false) "
-            f"WHERE event_timestamp <> {ts} ORDER BY event_timestamp, client_id) "
-            f"TO {sql_path(temp_file)} (FORMAT parquet, COMPRESSION zstd)"
-        )
-        os.replace(temp_file, published_file)
-    con.close()
+        published = settings.published_table(view)
+        if table_exists(conn, published):
+            execute(conn, f"DELETE FROM {published} WHERE event_timestamp = {ts}")
+    conn.close()
 
 
 # ============================================================================
@@ -139,8 +145,24 @@ def find_feast_command() -> list:
     return [sys.executable, "-c", "from feast.cli.cli import cli; cli()"]
 
 
+def set_feast_environment(settings) -> None:
+    """
+    feature_store.yaml đọc thông tin kết nối PostgreSQL từ biến môi trường (${FSMON_PG_HOST}, ...).
+    Hàm này đặt các biến đó từ settings.data_dsn, để Feast trỏ đúng vào cơ sở dữ liệu
+    và đúng schema published (test dùng schema riêng).
+    """
+    url = urlparse(settings.data_dsn)  # ví dụ postgresql://fsmon:fsmon@localhost:5432/fsmon
+    os.environ["FSMON_PG_HOST"] = url.hostname or "localhost"
+    os.environ["FSMON_PG_PORT"] = str(url.port or 5432)
+    os.environ["FSMON_PG_DB"] = url.path.lstrip("/")
+    os.environ["FSMON_PG_USER"] = url.username or ""
+    os.environ["FSMON_PG_PASSWORD"] = url.password or ""
+    os.environ["FSMON_PUBLISHED_SCHEMA"] = settings.published_schema
+
+
 def feast(settings, *args) -> str:
     """Chạy một lệnh feast, ví dụ feast(settings, "apply"). Lỗi thì ném RuntimeError."""
+    set_feast_environment(settings)
     command = find_feast_command() + ["-c", str(settings.feature_repo)] + list(args)
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
@@ -160,21 +182,23 @@ def ensure_applied(settings, force: bool = False) -> bool:
       - dấu vân tay của feature_repo/ khác lần apply trước, hoặc
       - force=True
     """
-    stamp_file = settings.root / "data" / APPLY_STAMP_FILE
-    registry_file = settings.root / "data" / "registry.db"
+    stamp_file = settings.data_dir / APPLY_STAMP_FILE
+    registry_file = settings.data_dir / "registry.db"
     fingerprint = feature_repo_fingerprint(settings)
 
     already_applied = registry_file.exists() and stamp_file.exists() and stamp_file.read_text().strip() == fingerprint
     if already_applied and not force:
         return False
 
-    # Feast cần file batch source đã tồn tại để đọc schema khi apply
+    # Feast cần bảng nguồn đã tồn tại để đọc schema khi apply
+    conn = connect(settings)
     missing_views = []
     for view in settings.views:
-        if not (settings.published_dir / f"{view}.parquet").exists():
+        if not table_exists(conn, settings.published_table(view)):
             missing_views.append(view)
+    conn.close()
     if missing_views:
-        raise RuntimeError(f"chưa có published/ cho {missing_views}; publish ít nhất một snapshot trước khi apply")
+        raise RuntimeError(f"chưa có bảng published cho {missing_views}; publish ít nhất một snapshot trước khi apply")
 
     log.info("feast apply")
     feast(settings, "apply")
@@ -191,6 +215,7 @@ def feature_store(settings):
     """Mở đối tượng FeatureStore của Feast trỏ vào feature_repo/."""
     from feast import FeatureStore
 
+    set_feast_environment(settings)
     return FeatureStore(repo_path=str(settings.feature_repo))
 
 
@@ -212,20 +237,17 @@ def materialize(settings, snapshot_ts: datetime) -> None:
 
 def online_db_path(settings) -> Path:
     """File SQLite của online store."""
-    return settings.root / "data" / "online_store.db"
+    return settings.data_dir / "online_store.db"
 
 
-def publish(settings, store, snapshot_ts: datetime, run_id: str, source_dir: Path | None = None) -> dict:
+def publish(settings, store, snapshot_ts: datetime, run_id: str) -> dict:
     """
-    Publish một snapshot: ghi vào published/, apply nếu cần, materialize nếu nên.
+    Publish một snapshot: ghi vào bảng published, apply nếu cần, materialize nếu nên.
 
     Không materialize nếu snapshot này CŨ HƠN snapshot đang phục vụ online
     (ví dụ duyệt tay một snapshot cũ): nếu không, online store sẽ bị lùi về dữ liệu cũ.
     """
-    if source_dir is None:
-        source_dir = settings.staging_snapshot_dir(snapshot_ts)
-
-    rows_per_view = merge_into_published(settings, snapshot_ts, source_dir)
+    rows_per_view = merge_into_published(settings, snapshot_ts)
     ensure_applied(settings)
 
     serving = store.serving_snapshot(exclude_run=run_id)  # snapshot đang phục vụ online
@@ -269,7 +291,7 @@ def clear_online(settings) -> None:
 
 def restore_online(settings, store) -> datetime | None:
     """
-    Dựng lại online store từ snapshot đã publish gần nhất.
+    Dựng lại online store từ snapshot đã publish gần nhất (dữ liệu lấy từ bảng published).
     Trả về snapshot_ts đã khôi phục, hoặc None nếu không có snapshot nào.
     """
     latest_good = store.published_runs(limit=1)

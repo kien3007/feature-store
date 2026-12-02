@@ -19,10 +19,15 @@ from fsmon.config import load_settings, parse_snapshot_ts
 from fsmon.store import MetricsStore
 
 
-def setup_logging() -> None:
-    """Cấu hình log và ẩn cảnh báo "deprecated" của thư viện bên ngoài cho đỡ rối."""
+def hide_library_warnings() -> None:
+    """Ẩn cảnh báo "deprecated" của thư viện bên ngoài (Evidently, Feast) cho đỡ rối màn hình."""
     warnings.filterwarnings("ignore", category=DeprecationWarning)
     warnings.filterwarnings("ignore", module=r"(evidently|litestar|feast)(\..*)?")
+
+
+def setup_logging() -> None:
+    """Cấu hình log và ẩn cảnh báo của thư viện bên ngoài."""
+    hide_library_warnings()
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8")  # in tiếng Việt không lỗi trên Windows

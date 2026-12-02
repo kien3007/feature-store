@@ -1,18 +1,17 @@
 """Mỗi check loại blocker phải chặn đúng snapshot lỗi; advisory chỉ cảnh báo."""
 
-from __future__ import annotations
-
-import os
+from datetime import timedelta
 
 import numpy as np
 import pytest
 
 from fsmon.checks import FAIL, PASS, WARN, grade
 from fsmon.checks.drift import mean_shift_z, psi
-from fsmon.db import connect, sql_path
+from fsmon.db import connect, execute
 from fsmon.faults import inject
-from fsmon.runner import decide, step_audit, step_transform
+from fsmon.runner import decide, step_audit, step_quarantine, step_transform
 from fsmon.store import Metric
+from tests.conftest import DATA_END
 
 
 def _audit_with(settings, store, ts, fault=None, **kw):
@@ -73,16 +72,12 @@ def test_decide_blocker_vs_advisory():
 
 def test_clean_snapshot_passes_cold_start(env):
     settings, store = env
-    from tests.conftest import DATA_END
-
     d = _audit_with(settings, store, DATA_END)
     assert d.health == "pass", d.reasons
 
 
 def test_schema_drop_blocks(env):
     settings, store = env
-    from tests.conftest import DATA_END
-
     d = _audit_with(settings, store, DATA_END, "schema_drop")
     assert d.health == "fail"
     assert _failed(store, settings, DATA_END, "schema_match")
@@ -90,17 +85,11 @@ def test_schema_drop_blocks(env):
 
 def test_schema_type_change_blocks(env):
     settings, store = env
-    from tests.conftest import DATA_END
-
     step_transform(settings, store, DATA_END, trigger="test")
-    p = settings.staging_snapshot_dir(DATA_END) / "customer_rfm_90d.parquet"
-    con = connect(settings)
-    con.execute(
-        f"COPY (SELECT * REPLACE (CAST(txn_cnt_90d AS DOUBLE) AS txn_cnt_90d) FROM read_parquet({sql_path(p)})) "
-        f"TO {sql_path(p.with_suffix('.tmp'))} (FORMAT parquet)"
-    )
-    con.close()
-    os.replace(p.with_suffix(".tmp"), p)
+    table = settings.staging_table("customer_rfm_90d", DATA_END)
+    conn = connect(settings)
+    execute(conn, f"ALTER TABLE {table} ALTER COLUMN txn_cnt_90d TYPE double precision")
+    conn.close()
     d = step_audit(settings, store, DATA_END)
     assert d.health == "fail"
     m = _failed(store, settings, DATA_END, "schema_match")
@@ -109,24 +98,16 @@ def test_schema_type_change_blocks(env):
 
 def test_extra_column_only_warns(env):
     settings, store = env
-    from tests.conftest import DATA_END
-
     step_transform(settings, store, DATA_END, trigger="test")
-    p = settings.staging_snapshot_dir(DATA_END) / "customer_rfm_90d.parquet"
-    con = connect(settings)
-    con.execute(
-        f"COPY (SELECT *, 1 AS surprise FROM read_parquet({sql_path(p)})) "
-        f"TO {sql_path(p.with_suffix('.tmp'))} (FORMAT parquet)"
-    )
-    con.close()
-    os.replace(p.with_suffix(".tmp"), p)
+    table = settings.staging_table("customer_rfm_90d", DATA_END)
+    conn = connect(settings)
+    execute(conn, f"ALTER TABLE {table} ADD COLUMN surprise integer DEFAULT 1")
+    conn.close()
     assert step_audit(settings, store, DATA_END).health == "warn"
 
 
 def test_duplicate_keys_block(env):
     settings, store = env
-    from tests.conftest import DATA_END
-
     d = _audit_with(settings, store, DATA_END, "duplicate_keys")
     assert d.health == "fail"
     assert _failed(store, settings, DATA_END, "key_duplicate_rate")
@@ -134,8 +115,6 @@ def test_duplicate_keys_block(env):
 
 def test_stale_source_blocks(env):
     settings, store = env
-    from tests.conftest import DATA_END
-
     d = _audit_with(settings, store, DATA_END, "stale")
     assert d.health == "fail"
     assert _failed(store, settings, DATA_END, "freshness_lag")
@@ -143,8 +122,6 @@ def test_stale_source_blocks(env):
 
 def test_out_of_range_blocks(env):
     settings, store = env
-    from tests.conftest import DATA_END
-
     d = _audit_with(settings, store, DATA_END, "out_of_range")
     assert d.health == "fail"
     assert _failed(store, settings, DATA_END, "out_of_range_rate")
@@ -152,25 +129,17 @@ def test_out_of_range_blocks(env):
 
 def test_inf_nan_blocks(env):
     settings, store = env
-    from tests.conftest import DATA_END
-
     step_transform(settings, store, DATA_END, trigger="test")
-    p = settings.staging_snapshot_dir(DATA_END) / "customer_activity_30d.parquet"
-    con = connect(settings)
-    con.execute(
-        f"COPY (SELECT * REPLACE (CASE WHEN client_id = 1 THEN 'NaN'::DOUBLE ELSE amount_sum_30d END AS amount_sum_30d) "
-        f"FROM read_parquet({sql_path(p)})) TO {sql_path(p.with_suffix('.tmp'))} (FORMAT parquet)"
-    )
-    con.close()
-    os.replace(p.with_suffix(".tmp"), p)
+    table = settings.staging_table("customer_activity_30d", DATA_END)
+    conn = connect(settings)
+    execute(conn, f"UPDATE {table} SET amount_sum_30d = 'NaN'::double precision WHERE client_id = 1")
+    conn.close()
     assert step_audit(settings, store, DATA_END).health == "fail"
     assert _failed(store, settings, DATA_END, "inf_nan_count")
 
 
 def test_null_in_non_nullable_blocks_without_baseline(env):
     settings, store = env
-    from tests.conftest import DATA_END
-
     d = _audit_with(settings, store, DATA_END, "null_spike", view="customer_rfm_90d", feature="avg_ticket_90d")
     assert d.health == "fail"
     assert _failed(store, settings, DATA_END, "null_rate")
@@ -181,8 +150,6 @@ def test_null_in_non_nullable_blocks_without_baseline(env):
 
 def test_relative_checks_are_info_during_cold_start(env):
     settings, store = env
-    from tests.conftest import DATA_END
-
     d = _audit_with(settings, store, DATA_END, "null_spike")  # amount_mean_7d nullable
     assert d.health == "pass"
     run = store.latest_run_for(DATA_END)
@@ -232,12 +199,10 @@ def test_shift_is_advisory_only(warm_env):
 
 def test_quarantined_snapshot_not_in_baseline(warm_env):
     settings, store, ts = warm_env
-    from fsmon.runner import step_quarantine
-
-    before = [r["run_id"] for r in store.published_runs(before=ts + __import__("datetime").timedelta(days=5))]
+    before = [r["run_id"] for r in store.published_runs(before=ts + timedelta(days=5))]
     _audit_with(settings, store, ts, "null_spike")
     step_quarantine(settings, store, ts)
-    after = [r["run_id"] for r in store.published_runs(before=ts + __import__("datetime").timedelta(days=5))]
+    after = [r["run_id"] for r in store.published_runs(before=ts + timedelta(days=5))]
     assert before == after
 
 

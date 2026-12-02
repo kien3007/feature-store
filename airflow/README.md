@@ -7,7 +7,7 @@ nên image `fsmon-airflow` tách hai môi trường:
 | Môi trường | Ở đâu | Gồm |
 | --- | --- | --- |
 | Airflow | Python hệ thống của image `apache/airflow:3.3.2-python3.11` | Airflow + provider chuẩn, theo constraints chính thức |
-| Pipeline | `/opt/fsmon-venv` | Cài từ `uv.lock` của repo: Feast, DuckDB, Evidently, fsmon |
+| Pipeline | `/opt/fsmon-venv` | Cài từ `uv.lock` của repo: Feast (kèm offline store PostgreSQL), Evidently, fsmon |
 
 Mỗi task trong DAG là một `ExternalPythonOperator` (`@task.external_python`, task `gate` dùng `@task.branch_external_python`):
 Airflow chạy hàm của task bằng `$FSMON_PYTHON` (`/opt/fsmon-venv/bin/python`), hàm đó gọi thẳng `fsmon.tasks`.
@@ -22,5 +22,6 @@ make airflow-down
 
 Giao diện: http://localhost:8080 (SimpleAuthManager, mọi người dùng là admin; chỉ dùng cho local).
 
-Giới hạn tài nguyên: `parallelism=4`, `max_active_runs_per_dag=1`, DuckDB `memory_limit=4GB` trong container;
+Dữ liệu nằm trong PostgreSQL của Compose (`FSMON_DATA_DSN=postgresql://…@postgres:5432/fsmon`).
+Giới hạn tài nguyên: `parallelism=4`, `max_active_runs_per_dag=1`;
 WSL2 giới hạn bởi `.wslconfig` (máy này đang đặt khoảng 12 GB).

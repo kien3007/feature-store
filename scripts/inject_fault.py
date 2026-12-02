@@ -17,11 +17,11 @@ import logging
 import sys
 from datetime import timedelta
 
-from fsmon.cli import hide_library_warnings
 from fsmon.config import load_settings, parse_snapshot_ts
 from fsmon.faults import FAULTS, inject
 from fsmon.runner import run_snapshot
 from fsmon.store import MetricsStore
+from fsmon.tasks import hide_library_warnings
 
 
 def next_snapshot(store: MetricsStore):

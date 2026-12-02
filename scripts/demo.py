@@ -17,11 +17,11 @@ import logging
 import sys
 from datetime import timedelta
 
-from fsmon.cli import hide_library_warnings
 from fsmon.config import load_settings, parse_snapshot_ts
 from fsmon.publish import feature_store
 from fsmon.runner import approve, run_snapshot
 from fsmon.store import MetricsStore
+from fsmon.tasks import hide_library_warnings
 
 PROBE = 0  # client_id dùng để chứng minh online store không đổi
 

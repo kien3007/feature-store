@@ -16,10 +16,9 @@ Các loại lỗi:
 
 import logging
 import math
-import os
 from datetime import datetime, timedelta
 
-from fsmon.db import connect, sql_path
+from fsmon.db import connect, execute, query_value
 from fsmon.transform import read_manifest, write_manifest
 
 log = logging.getLogger(__name__)
@@ -40,31 +39,16 @@ FAULTS = {
 }
 
 
-def load_numbered(con, parquet_file) -> int:
+def pick_rows(table: str, count: int) -> str:
     """
-    Nạp file parquet vào một bảng tạm tên `data`, thêm cột `rn` = thứ tự dòng (1, 2, 3...).
-    Thứ tự sắp theo hash(client_id) nên lần nào cũng chọn đúng những dòng giống nhau.
-    Trả về tổng số dòng.
+    SQL chọn `count` khách hàng đầu tiên của bảng, sắp theo md5(client_id).
+    Thứ tự này cố định, nên lần nào cũng chọn đúng những dòng giống nhau.
     """
-    con.execute(
-        f"""
-        CREATE TEMP TABLE data AS
-        SELECT *, row_number() OVER (ORDER BY hash(client_id), client_id) AS rn
-        FROM read_parquet({sql_path(parquet_file)}, hive_partitioning=false)
-        """
-    )
-    return con.execute("SELECT count(*) FROM data").fetchone()[0]
-
-
-def save_query(con, query: str, parquet_file) -> None:
-    """Ghi kết quả của câu SELECT đè lên file parquet (qua file tạm)."""
-    temp_file = parquet_file.with_suffix(".parquet.tmp")
-    con.execute(f"COPY ({query}) TO {sql_path(temp_file)} (FORMAT parquet)")
-    os.replace(temp_file, parquet_file)
+    return f"SELECT client_id FROM {table} ORDER BY md5(client_id::text), client_id LIMIT {count}"
 
 
 def inject(settings, store, snapshot_ts: datetime, fault: str, view=None, feature=None) -> str:
-    """Tiêm một lỗi vào snapshot đang nằm trong staging/. Trả về nhãn lỗi, ví dụ 'shift:customer_activity_30d.amount_sum_30d'."""
+    """Tiêm một lỗi vào snapshot đang nằm trong staging. Trả về nhãn lỗi, ví dụ 'shift:customer_activity_30d.amount_sum_30d'."""
     if fault not in FAULTS:
         raise ValueError(f"fault không hợp lệ: {fault}; chọn một trong {sorted(FAULTS)}")
 
@@ -72,9 +56,8 @@ def inject(settings, store, snapshot_ts: datetime, fault: str, view=None, featur
     view = view or default_view
     feature = feature or default_feature
 
-    folder = settings.staging_snapshot_dir(snapshot_ts)
-    manifest = read_manifest(folder)
-    parquet_file = folder / f"{view}.parquet" if view else None
+    manifest = read_manifest(settings, snapshot_ts)
+    table = settings.staging_table(view, snapshot_ts) if view else None
     col = f'"{feature}"' if feature else None  # tên cột trong SQL
 
     if fault == "stale":
@@ -82,34 +65,33 @@ def inject(settings, store, snapshot_ts: datetime, fault: str, view=None, featur
         newest = datetime.fromisoformat(manifest["source_max_event_ts"])
         manifest["source_max_event_ts"] = (newest - timedelta(days=3)).isoformat()
     else:
-        con = connect(settings)
-        total_rows = load_numbered(con, parquet_file)
+        conn = connect(settings)
+        total_rows = query_value(conn, f"SELECT count(*) FROM {table}")
 
         if fault == "null_spike":
-            # 30% dòng đầu (theo thứ tự hash) bị đặt null
+            # 30% số dòng bị đặt null
             n = math.ceil(0.30 * total_rows)
-            query = f"SELECT * EXCLUDE (rn) REPLACE (CASE WHEN rn <= {n} THEN NULL ELSE {col} END AS {col}) FROM data"
+            execute(conn, f"UPDATE {table} SET {col} = NULL WHERE client_id IN ({pick_rows(table, n)})")
         elif fault == "schema_drop":
             # Xóa hẳn cột
-            query = f"SELECT * EXCLUDE (rn, {col}) FROM data"
+            execute(conn, f"ALTER TABLE {table} DROP COLUMN {col}")
         elif fault == "duplicate_keys":
-            # Giữ mọi dòng, rồi chép thêm 5% dòng đầu một lần nữa
+            # Chép thêm một lần nữa 5% số dòng
             n = math.ceil(0.05 * total_rows)
-            query = f"SELECT * EXCLUDE (rn) FROM data UNION ALL SELECT * EXCLUDE (rn) FROM data WHERE rn <= {n}"
+            execute(conn, f"INSERT INTO {table} SELECT * FROM {table} WHERE client_id IN ({pick_rows(table, n)})")
         elif fault == "shift":
             # Nhân cả cột với 3
-            query = f"SELECT * EXCLUDE (rn) REPLACE ({col} * 3 AS {col}) FROM data"
+            execute(conn, f"UPDATE {table} SET {col} = {col} * 3")
         elif fault == "out_of_range":
-            # 5% dòng đầu nhận giá trị 1,5 (ngoài miền [0, 1])
+            # 5% số dòng nhận giá trị 1,5 (ngoài miền [0, 1])
             n = math.ceil(0.05 * total_rows)
-            query = f"SELECT * EXCLUDE (rn) REPLACE (CASE WHEN rn <= {n} THEN 1.5 ELSE {col} END AS {col}) FROM data"
+            execute(conn, f"UPDATE {table} SET {col} = 1.5 WHERE client_id IN ({pick_rows(table, n)})")
         else:  # row_drop
-            # Bỏ 60% dòng đầu
+            # Xóa 60% số dòng
             n = math.ceil(0.60 * total_rows)
-            query = f"SELECT * EXCLUDE (rn) FROM data WHERE rn > {n}"
+            execute(conn, f"DELETE FROM {table} WHERE client_id IN ({pick_rows(table, n)})")
 
-        save_query(con, query, parquet_file)
-        con.close()
+        conn.close()
 
     # Nhãn lỗi để hiện trên dashboard
     if view and feature:
@@ -120,7 +102,7 @@ def inject(settings, store, snapshot_ts: datetime, fault: str, view=None, featur
         label = fault
 
     manifest["fault"] = label
-    write_manifest(folder, manifest)
+    write_manifest(settings, snapshot_ts, manifest)
     if store is not None and manifest.get("run_id"):
         store.update_run(manifest["run_id"], fault=label)
 

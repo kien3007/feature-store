@@ -9,12 +9,12 @@ Check về khối lượng và độ tươi của dữ liệu:
 from datetime import datetime
 
 from fsmon.checks import FAIL, INFO, grade, new_metric
-from fsmon.db import sql_path
+from fsmon.db import table_exists, timestamptz_sql
 
 
 def row_count(ctx) -> list:
     """Đếm số dòng, rồi so với trung vị số dòng của các snapshot baseline."""
-    rows = ctx.con.execute(f"SELECT count(*) FROM {ctx.staging_table()}").fetchone()[0]
+    rows = ctx.conn.execute(f"SELECT count(*) FROM {ctx.staging_table()}").fetchone()[0]
     metrics = [new_metric(ctx, "volume", "row_count", rows, INFO)]
 
     cfg = ctx.cfg("row_count_change")
@@ -63,7 +63,7 @@ def entity_coverage(ctx) -> list:
     """
     cfg = ctx.cfg("entity_coverage")
 
-    can_check = "client_id" in ctx.usable and ctx.baseline_runs and ctx.published_path.exists()
+    can_check = "client_id" in ctx.usable and ctx.baseline_runs and table_exists(ctx.conn, ctx.published_table)
     if not can_check:
         return [
             new_metric(
@@ -80,12 +80,12 @@ def entity_coverage(ctx) -> list:
         ]
 
     previous_ts = ctx.baseline_runs[0]["snapshot_ts"]  # snapshot đã publish gần nhất
-    previous_count, kept_count = ctx.con.execute(
+    previous_count, kept_count = ctx.conn.execute(
         f"""
         WITH previous_clients AS (
             SELECT DISTINCT client_id
-            FROM read_parquet({sql_path(ctx.published_path)}, hive_partitioning=false)
-            WHERE event_timestamp = TIMESTAMPTZ '{previous_ts:%Y-%m-%d %H:%M:%S}+00'
+            FROM {ctx.published_table}
+            WHERE event_timestamp = {timestamptz_sql(previous_ts)}
         ),
         current_clients AS (
             SELECT DISTINCT client_id FROM {ctx.staging_table()}

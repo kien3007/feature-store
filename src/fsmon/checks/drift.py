@@ -87,9 +87,14 @@ def mean_shift_z(expected, actual) -> float | None:
 
 def read_column(ctx, table_sql: str, feature: str) -> np.ndarray:
     """Đọc một cột thành mảng số thực; ô trống (null) thành NaN."""
-    result = ctx.con.execute(f'SELECT CAST("{feature}" AS DOUBLE) AS v FROM {table_sql}').fetchnumpy()["v"]
-    # DuckDB trả cột có null dưới dạng "masked array"; đổi phần bị che thành NaN
-    return np.ma.filled(np.ma.asarray(result, dtype="float64"), np.nan)
+    rows = ctx.conn.execute(f'SELECT "{feature}"::double precision FROM {table_sql}').fetchall()
+    values = []
+    for (value,) in rows:
+        if value is None:
+            values.append(np.nan)
+        else:
+            values.append(value)
+    return np.array(values, dtype="float64")
 
 
 def drift_checks(ctx) -> list:
