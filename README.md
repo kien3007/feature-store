@@ -15,7 +15,7 @@ flowchart LR
     GATE -. metrics .-> PG[(PostgreSQL<br/>snapshot_runs<br/>snapshot_metrics)]
     PG --> GF[Grafana<br/>dashboard + alert]
     GF -->|webhook| WEB[fsmon-web<br/>/alerts, /reports]
-    AF[Airflow 3<br/>DAG snapshot_pipeline] -. gọi CLI fsmon .-> STG
+    AF[Airflow 3<br/>DAG snapshot_pipeline] -. ExternalPythonOperator<br/>gọi fsmon.tasks .-> STG
 ```
 
 Feast chỉ đọc từ `data/published/`, nên snapshot chưa qua cổng không thể vào training hay serving.
@@ -201,7 +201,7 @@ bị bỏ qua (màu hồng) vì cổng cho đi nhánh `publish`.
 Đã chạy thật: 1 lần theo lịch + 30 lần backfill (`make airflow-backfill`), tất cả thành công, 1/30 snapshot warn
 (`run_duration_s` khi máy đang bận chạy pytest song song: đúng là điều check advisory cần bắt).
 
-DAG `dags/snapshot_pipeline.py` chỉ gọi CLI: `transform → audit → gate ─┬ publish → verify ┬ report`, với nhánh
+DAG `dags/snapshot_pipeline.py` gồm các task `ExternalPythonOperator`: Airflow chạy hàm của từng task bằng Python của môi trường pipeline (`/opt/fsmon-venv`), hàm đó gọi thẳng `fsmon.tasks`. Các bước: `transform → audit → gate ─┬ publish → verify ┬ report`, với nhánh
 còn lại của gate là `quarantine` dẫn vào `report`.
 `max_active_runs=1`, `catchup=False`. Airflow 3.3.2 chạy trong Docker. Pipeline có virtualenv riêng
 `/opt/fsmon-venv` trong image (xem `airflow/README.md`). Backfill: `make airflow-backfill`.
@@ -221,6 +221,8 @@ liệu tương lai và tất định, publish chạy lại không sinh bản tr�
 lint, test, `feast plan`, và kiểm dashboard JSON khớp `grafana/build_dashboards.py`.
 
 ## Cấu trúc
+
+Đọc code lần đầu: xem [docs/huong-dan-doc-code.md](docs/huong-dan-doc-code.md), đi theo một snapshot qua từng file.
 
 ```text
 config/            pipeline.yaml (đường dẫn, lịch, đồng hồ phát lại, DSN) · checks.yaml (hợp đồng + ngưỡng)

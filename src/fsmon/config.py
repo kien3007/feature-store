@@ -1,133 +1,134 @@
-"""Nạp pipeline.yaml và checks.yaml, giải đường dẫn, ánh xạ đồng hồ phát lại."""
+"""
+Đọc cấu hình của dự án.
 
-from __future__ import annotations
+Dự án có 2 file cấu hình (định dạng YAML):
+  - config/pipeline.yaml : thư mục dữ liệu, chu kỳ chạy, DuckDB, địa chỉ PostgreSQL...
+  - config/checks.yaml   : danh sách feature của từng view (kiểu, null, miền giá trị)
+                           và ngưỡng warn/fail của từng check
+
+Hàm load_settings() đọc 2 file này rồi trả về một đối tượng Settings.
+Hầu hết các hàm khác trong dự án nhận `settings` làm tham số đầu tiên,
+để biết dữ liệu nằm ở thư mục nào và ngưỡng của từng check là bao nhiêu.
+"""
 
 import os
-from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from functools import cached_property
 from pathlib import Path
-from typing import Any
 
 import yaml
 
-DEFAULT_ROOT = Path(__file__).resolve().parents[2]
+# Thư mục gốc của repo: file này nằm ở <repo>/src/fsmon/config.py nên đi lên 2 cấp.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-def _parse_date(value: str | date | datetime) -> datetime:
-    if isinstance(value, datetime):
-        return value.replace(tzinfo=None)
-    if isinstance(value, date):
-        return datetime(value.year, value.month, value.day)
-    return datetime.fromisoformat(str(value)).replace(tzinfo=None)
-
-
-@dataclass
 class Settings:
-    root: Path
-    pipeline: dict[str, Any]
-    checks: dict[str, Any]
-    overrides: dict[str, Any] = field(default_factory=dict)
+    """Toàn bộ cấu hình của dự án, đã đọc từ 2 file YAML."""
 
-    # ---------- đường dẫn ----------
-    def path(self, key: str) -> Path:
-        p = Path(self.pipeline["paths"][key])
-        return p if p.is_absolute() else self.root / p
+    def __init__(self, root: Path, pipeline: dict, checks: dict):
+        self.root = root  # thư mục gốc của repo
+        self.pipeline = pipeline  # nội dung file pipeline.yaml (dạng dict)
+        self.checks = checks  # nội dung file checks.yaml (dạng dict)
 
-    @property
-    def source_dir(self) -> Path:
-        return self.path("source_dir")
+        # ---- Các thư mục dữ liệu (đổi đường dẫn tương đối thành đường dẫn đầy đủ) ----
+        paths = pipeline["paths"]
+        self.source_dir = self.full_path(paths["source_dir"])  # dataset/ : file CSV gốc
+        self.raw_dir = self.full_path(paths["raw"])  # data/raw/ : Parquet đã chuẩn hóa
+        self.staging_dir = self.full_path(paths["staging"])  # data/staging/ : snapshot chờ kiểm tra
+        self.published_dir = self.full_path(paths["published"])  # data/published/ : snapshot đã qua cổng
+        self.quarantine_dir = self.full_path(paths["quarantine"])  # data/quarantine/ : snapshot bị chặn
+        self.reports_dir = self.full_path(paths["reports"])  # data/reports/ : báo cáo Evidently
+        self.alerts_log = self.full_path(paths["alerts_log"])  # data/alerts.log
+        self.feature_repo = self.full_path(paths["feature_repo"])  # feature_repo/ : định nghĩa Feast
 
-    @property
-    def raw_dir(self) -> Path:
-        return self.path("raw")
+        # ---- Kho metrics (PostgreSQL). Biến môi trường FSMON_DB_DSN được ưu tiên hơn file YAML ----
+        self.dsn = os.environ.get("FSMON_DB_DSN") or pipeline["metrics_db"]["dsn"]
 
-    @property
-    def staging_dir(self) -> Path:
-        return self.path("staging")
+        # ---- Chu kỳ chạy: hằng ngày = 24 giờ ----
+        self.period = timedelta(hours=float(pipeline["schedule"]["period_hours"]))
 
-    @property
-    def published_dir(self) -> Path:
-        return self.path("published")
+        # ---- DuckDB: giới hạn RAM và số luồng ----
+        self.duckdb_memory_limit = os.environ.get("FSMON_DUCKDB_MEMORY_LIMIT") or pipeline["duckdb"]["memory_limit"]
+        self.duckdb_threads = int(pipeline["duckdb"].get("threads", 4))
 
-    @property
-    def quarantine_dir(self) -> Path:
-        return self.path("quarantine")
+        # ---- Quần thể khách hàng: khách có giao dịch trong N ngày trước snapshot ----
+        self.active_window_days = int(pipeline["population"]["active_window_days"])
 
-    @property
-    def reports_dir(self) -> Path:
-        return self.path("reports")
+        # ---- Hợp đồng các feature view: {tên view: {features: {...}, freshness: ..., ...}} ----
+        self.views = checks["views"]
 
-    @property
-    def alerts_log(self) -> Path:
-        return self.path("alerts_log")
+        # ---- Baseline: so snapshot mới với tối đa 7 snapshot đã publish gần nhất ----
+        self.baseline_window = int(checks["baseline"]["window"])
+        self.baseline_min = int(checks["baseline"]["min_snapshots"])
 
-    @property
-    def feature_repo(self) -> Path:
-        return self.path("feature_repo")
+    def full_path(self, path_text: str) -> Path:
+        """Đường dẫn trong YAML là tương đối so với thư mục gốc repo; đổi sang đường dẫn đầy đủ."""
+        path = Path(path_text)
+        if path.is_absolute():
+            return path
+        return self.root / path
+
+    def check_cfg(self, check_name: str) -> dict:
+        """Cấu hình của một check trong checks.yaml, ví dụ check_cfg("psi") -> {severity, warn, fail, bins}."""
+        return self.checks["checks"][check_name]
 
     def staging_snapshot_dir(self, snapshot_ts: datetime) -> Path:
+        """Thư mục staging của một snapshot, ví dụ data/staging/snapshot_ts=2019-10-01."""
         return self.staging_dir / f"snapshot_ts={snapshot_ts:%Y-%m-%d}"
 
     def quarantine_snapshot_dir(self, snapshot_ts: datetime) -> Path:
+        """Thư mục quarantine của một snapshot, ví dụ data/quarantine/snapshot_ts=2019-10-03."""
         return self.quarantine_dir / f"snapshot_ts={snapshot_ts:%Y-%m-%d}"
 
-    # ---------- tham số ----------
-    @property
-    def dsn(self) -> str:
-        return os.environ.get("FSMON_DB_DSN") or self.pipeline["metrics_db"]["dsn"]
+    def snapshot_from_logical(self, logical_date) -> datetime:
+        """
+        Đồng hồ phát lại: đổi ngày chạy của Airflow (năm 2026) sang ngày dữ liệu (năm 2019).
 
-    @property
-    def period(self) -> timedelta:
-        return timedelta(hours=float(self.pipeline["schedule"]["period_hours"]))
+            snapshot_ts = data_anchor + (logical_date - wall_anchor)
 
-    @property
-    def duckdb_memory_limit(self) -> str:
-        return os.environ.get("FSMON_DUCKDB_MEMORY_LIMIT") or self.pipeline["duckdb"]["memory_limit"]
-
-    @property
-    def duckdb_threads(self) -> int:
-        return int(self.pipeline["duckdb"].get("threads", 4))
-
-    @property
-    def active_window_days(self) -> int:
-        return int(self.pipeline["population"]["active_window_days"])
-
-    @cached_property
-    def views(self) -> dict[str, dict[str, Any]]:
-        return self.checks["views"]
-
-    def check_cfg(self, name: str) -> dict[str, Any]:
-        return self.checks["checks"][name]
-
-    @property
-    def baseline_window(self) -> int:
-        return int(self.checks["baseline"]["window"])
-
-    @property
-    def baseline_min(self) -> int:
-        return int(self.checks["baseline"]["min_snapshots"])
-
-    # ---------- đồng hồ phát lại ----------
-    def snapshot_from_logical(self, logical: str | date | datetime) -> datetime:
-        """Ánh xạ logical date của Airflow sang snapshot_ts trong thời gian dữ liệu."""
-        ld = _parse_date(logical)
-        ld = datetime(ld.year, ld.month, ld.day)
-        rp = self.pipeline.get("replay", {})
-        if not rp.get("enabled"):
-            return ld
-        return _parse_date(rp["data_anchor"]) + (ld - _parse_date(rp["wall_anchor"]))
+        Ví dụ với data_anchor = 2019-10-01 và wall_anchor = 2026-11-27:
+            logical_date 2026-11-27 -> snapshot 2019-10-01
+            logical_date 2026-11-28 -> snapshot 2019-10-02
+        """
+        day = parse_snapshot_ts(logical_date)
+        replay = self.pipeline.get("replay", {})
+        if not replay.get("enabled"):
+            return day
+        data_anchor = parse_snapshot_ts(replay["data_anchor"])
+        wall_anchor = parse_snapshot_ts(replay["wall_anchor"])
+        days_passed = day - wall_anchor
+        return data_anchor + days_passed
 
 
-def load_settings(root: str | Path | None = None) -> Settings:
-    root = Path(root or os.environ.get("FSMON_ROOT") or DEFAULT_ROOT).resolve()
+def load_settings(root=None) -> Settings:
+    """
+    Đọc 2 file cấu hình và trả về Settings.
+
+    Thư mục gốc lấy theo thứ tự ưu tiên:
+      1. tham số `root` (test dùng để trỏ vào thư mục tạm)
+      2. biến môi trường FSMON_ROOT (container Airflow dùng /opt/project)
+      3. thư mục repo chứa file này
+    """
+    if root is None:
+        root = os.environ.get("FSMON_ROOT") or PROJECT_ROOT
+    root = Path(root).resolve()
+
     with open(root / "config" / "pipeline.yaml", encoding="utf-8") as f:
         pipeline = yaml.safe_load(f)
     with open(root / "config" / "checks.yaml", encoding="utf-8") as f:
         checks = yaml.safe_load(f)
-    return Settings(root=root, pipeline=pipeline, checks=checks)
+
+    return Settings(root, pipeline, checks)
 
 
-def parse_snapshot_ts(value: str | date | datetime) -> datetime:
-    d = _parse_date(value)
-    return datetime(d.year, d.month, d.day)
+def parse_snapshot_ts(value) -> datetime:
+    """
+    Đổi một ngày (chuỗi "2019-10-01", date hoặc datetime) thành datetime lúc 00:00:00,
+    không kèm múi giờ. Mọi snapshot_ts trong dự án đều ở dạng này.
+    """
+    if isinstance(value, datetime):
+        day = value
+    elif isinstance(value, date):
+        day = datetime(value.year, value.month, value.day)
+    else:
+        day = datetime.fromisoformat(str(value))
+    return datetime(day.year, day.month, day.day)

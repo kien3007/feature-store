@@ -1,104 +1,140 @@
-"""null_rate, inf_nan_count, out_of_range_rate, distinct_count."""
+"""
+Check giá trị của từng feature:
+  - null_rate         : tỷ lệ ô trống
+  - inf_nan_count     : số giá trị vô cực hoặc NaN (chỉ với cột số thực)
+  - out_of_range_rate : tỷ lệ giá trị nằm ngoài miền cho phép (ví dụ tỷ lệ phải trong [0, 1])
+  - distinct_count    : số giá trị khác nhau; chỉ còn 1 nghĩa là feature thành hằng số
 
-from __future__ import annotations
+Mỗi feature được kiểm tra bằng vài câu SQL nhỏ, dễ đọc.
+"""
 
-from fsmon.checks import INFO, PASS, WARN, ViewContext, grade
-from fsmon.store import Metric
-
-
-def _q(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
+from fsmon.checks import INFO, PASS, WARN, grade, new_metric
 
 
-def value_checks(ctx: ViewContext) -> list[Metric]:
-    feats = {f: spec for f, spec in ctx.features.items() if f in ctx.usable}
-    if not feats:
-        return []
+def quote(column: str) -> str:
+    """Đặt tên cột trong dấu ngoặc kép cho SQL, ví dụ amount -> "amount"."""
+    return '"' + column.replace('"', '""') + '"'
 
-    exprs = ["count(*) AS __rows"]
-    for f, spec in feats.items():
-        c = _q(f)
-        exprs.append(f"count(*) FILTER (WHERE {c} IS NULL) AS {_q(f + '__null')}")
+
+def count_rows(ctx, condition: str) -> int:
+    """Đếm số dòng trong file staging thỏa một điều kiện SQL."""
+    return ctx.con.execute(f"SELECT count(*) FROM {ctx.staging_table()} WHERE {condition}").fetchone()[0]
+
+
+def value_checks(ctx) -> list:
+    """Chạy 4 loại check giá trị cho mọi feature có cột hợp lệ."""
+    total_rows = ctx.con.execute(f"SELECT count(*) FROM {ctx.staging_table()}").fetchone()[0]
+
+    metrics = []
+    for feature, spec in ctx.features.items():
+        if feature not in ctx.usable:
+            continue  # cột bị thiếu hoặc sai kiểu: check schema đã báo, ở đây bỏ qua
+        column = quote(feature)
+
+        metrics.append(check_null_rate(ctx, feature, spec, column, total_rows))
+
         if spec["type"] == "double":
-            exprs.append(f"count(*) FILTER (WHERE isnan({c}) OR isinf({c})) AS {_q(f + '__naninf')}")
-        rng = spec.get("range")
-        if rng:
-            conds = []
-            if rng[0] is not None:
-                conds.append(f"{c} < {rng[0]}")
-            if rng[1] is not None:
-                conds.append(f"{c} > {rng[1]}")
-            if conds:
-                exprs.append(f"count(*) FILTER (WHERE {' OR '.join(conds)}) AS {_q(f + '__oor')}")
+            metrics.append(check_inf_nan(ctx, feature, column))
+
+        range_metric = check_out_of_range(ctx, feature, spec, column, total_rows)
+        if range_metric is not None:
+            metrics.append(range_metric)
+
         if spec.get("categorical") or spec["type"] in ("int64", "string"):
-            exprs.append(f"count(DISTINCT {c}) AS {_q(f + '__distinct')}")
+            metrics.append(check_distinct_count(ctx, feature, column, total_rows))
 
-    cur = ctx.con.execute(f"SELECT {', '.join(exprs)} FROM {ctx.staging_rel}")
-    row = dict(zip([d[0] for d in cur.description], cur.fetchone(), strict=False))
-    n = row["__rows"] or 0
-    out: list[Metric] = []
+    return metrics
 
-    null_cfg = ctx.cfg("null_rate")
-    oor_cfg = ctx.cfg("out_of_range_rate")
-    nan_cfg = ctx.cfg("inf_nan_count")
-    dist_cfg = ctx.cfg("distinct_count")
 
-    for f, spec in feats.items():
-        rate = row[f + "__null"] / n if n else 0.0
-        if not spec.get("nullable", True):
-            # Hợp đồng nói không được null: áp ngưỡng tuyệt đối, không cần baseline.
-            out.append(
-                ctx.metric(
-                    "value", "null_rate", rate, grade(rate, fail=0.0), feature=f, fail=0.0, detail="nullable=false"
-                )
-            )
-        else:
-            base = ctx.store.baseline_median(ctx.baseline_run_ids, ctx.view, "null_rate", f)
-            if base is None:
-                out.append(ctx.metric("value", "null_rate", rate, INFO, feature=f, relative=True, detail="no baseline"))
-            else:
-                warn = base + null_cfg["warn_delta"]
-                fail = base + null_cfg["fail_delta"]
-                out.append(
-                    ctx.metric(
-                        "value",
-                        "null_rate",
-                        rate,
-                        grade(rate, warn, fail),
-                        feature=f,
-                        warn=warn,
-                        fail=fail,
-                        relative=True,
-                        detail=f"baseline_null_rate={base:.4f}; delta_pp={(rate - base) * 100:+.2f}",
-                    )
-                )
+def check_null_rate(ctx, feature, spec, column, total_rows):
+    """
+    Tỷ lệ null.
+      - Cột không được phép null (nullable: false): có null là fail ngay.
+      - Cột được phép null: so với tỷ lệ null của baseline;
+        tăng hơn 5 điểm % là warn, hơn 20 điểm % là fail.
+    """
+    null_count = count_rows(ctx, f"{column} IS NULL")
+    null_rate = null_count / total_rows if total_rows else 0.0
+    cfg = ctx.cfg("null_rate")
 
-        if spec["type"] == "double":
-            cnt = row[f + "__naninf"]
-            out.append(
-                ctx.metric(
-                    "value", "inf_nan_count", cnt, grade(cnt, fail=nan_cfg["fail"]), feature=f, fail=nan_cfg["fail"]
-                )
-            )
+    if not spec.get("nullable", True):
+        status = grade(null_rate, fail=0.0)
+        return new_metric(
+            ctx, "value", "null_rate", null_rate, status, feature=feature, fail=0.0, detail="nullable=false"
+        )
 
-        if f + "__oor" in row:
-            oor = row[f + "__oor"] / n if n else 0.0
-            out.append(
-                ctx.metric(
-                    "value",
-                    "out_of_range_rate",
-                    oor,
-                    grade(oor, oor_cfg["warn"], oor_cfg["fail"]),
-                    feature=f,
-                    warn=oor_cfg["warn"],
-                    fail=oor_cfg["fail"],
-                    detail=f"range={spec['range']}",
-                )
-            )
+    baseline_null_rate = ctx.store.baseline_median(ctx.baseline_run_ids, ctx.view, "null_rate", feature)
+    if baseline_null_rate is None:
+        return new_metric(
+            ctx, "value", "null_rate", null_rate, INFO, feature=feature, relative=True, detail="no baseline"
+        )
 
-        if f + "__distinct" in row:
-            d = row[f + "__distinct"]
-            # Feature thành hằng số: distinct <= 1 thì warn.
-            status = WARN if n and d <= dist_cfg["warn"] else PASS
-            out.append(ctx.metric("value", "distinct_count", d, status, feature=f, warn=dist_cfg["warn"]))
-    return out
+    # Ngưỡng = null của baseline + độ tăng cho phép (lưu cùng thang đo để Grafana vẽ đường ngưỡng)
+    warn = baseline_null_rate + cfg["warn_delta"]
+    fail = baseline_null_rate + cfg["fail_delta"]
+    status = grade(null_rate, warn, fail)
+    change_in_points = (null_rate - baseline_null_rate) * 100
+    detail = f"baseline_null_rate={baseline_null_rate:.4f}; delta_pp={change_in_points:+.2f}"
+    return new_metric(
+        ctx,
+        "value",
+        "null_rate",
+        null_rate,
+        status,
+        feature=feature,
+        warn=warn,
+        fail=fail,
+        relative=True,
+        detail=detail,
+    )
+
+
+def check_inf_nan(ctx, feature, column):
+    """Số giá trị vô cực hoặc NaN; có là fail."""
+    bad_count = count_rows(ctx, f"isnan({column}) OR isinf({column})")
+    fail = ctx.cfg("inf_nan_count")["fail"]
+    status = grade(bad_count, fail=fail)
+    return new_metric(ctx, "value", "inf_nan_count", bad_count, status, feature=feature, fail=fail)
+
+
+def check_out_of_range(ctx, feature, spec, column, total_rows):
+    """Tỷ lệ giá trị nằm ngoài [min, max] khai báo trong checks.yaml. Không khai báo range thì bỏ qua."""
+    value_range = spec.get("range")
+    if not value_range:
+        return None
+
+    minimum, maximum = value_range[0], value_range[1]
+    conditions = []
+    if minimum is not None:
+        conditions.append(f"{column} < {minimum}")
+    if maximum is not None:
+        conditions.append(f"{column} > {maximum}")
+    if not conditions:
+        return None
+
+    outside_count = count_rows(ctx, " OR ".join(conditions))
+    outside_rate = outside_count / total_rows if total_rows else 0.0
+    cfg = ctx.cfg("out_of_range_rate")
+    status = grade(outside_rate, cfg["warn"], cfg["fail"])
+    return new_metric(
+        ctx,
+        "value",
+        "out_of_range_rate",
+        outside_rate,
+        status,
+        feature=feature,
+        warn=cfg["warn"],
+        fail=cfg["fail"],
+        detail=f"range={value_range}",
+    )
+
+
+def check_distinct_count(ctx, feature, column, total_rows):
+    """Số giá trị khác nhau. Chỉ còn 1 giá trị (feature thành hằng số) thì cảnh báo."""
+    distinct = ctx.con.execute(f"SELECT count(DISTINCT {column}) FROM {ctx.staging_table()}").fetchone()[0]
+    warn = ctx.cfg("distinct_count")["warn"]
+    if total_rows and distinct <= warn:
+        status = WARN
+    else:
+        status = PASS
+    return new_metric(ctx, "value", "distinct_count", distinct, status, feature=feature, warn=warn)

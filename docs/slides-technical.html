@@ -270,7 +270,7 @@ body:hover #nav, #nav:focus-within { opacity: 1; }
     <span class="subtitle">Lập lịch, luồng dữ liệu, feature engineering và giám sát sức khỏe</span></h1>
   <div class="sub">Feature store chạy local, tự cập nhật hằng ngày bằng Airflow 3, tính feature point-in-time bằng DuckDB SQL, cập nhật theo mô hình write–audit–publish và chấm 14 metric sức khỏe trước khi đưa dữ liệu vào online store.</div>
   <div class="pillars">
-    <div class="pillar"><div class="num" style="color:var(--accent)">01 · Lập lịch</div><strong>Airflow 3 &amp; đồng hồ phát lại</strong><span>DAG chỉ gọi CLI, môi trường tách riêng, phát lại dữ liệu 2019</span></div>
+    <div class="pillar"><div class="num" style="color:var(--accent)">01 · Lập lịch</div><strong>Airflow 3 &amp; đồng hồ phát lại</strong><span>ExternalPythonOperator, môi trường tách riêng, phát lại dữ liệu 2019</span></div>
     <div class="pillar"><div class="num" style="color:var(--teal)">02 · Luồng dữ liệu</div><strong>Write–audit–publish</strong><span>Parquet, ghi idempotent, verify và rollback</span></div>
     <div class="pillar"><div class="num" style="color:var(--purple)">03 · Feature engineering</div><strong>4 view · 33 feature</strong><span>SQL point-in-time, không rò rỉ dữ liệu tương lai</span></div>
     <div class="pillar"><div class="num" style="color:var(--amber)">04 · Giám sát</div><strong>14 metric · cổng 3 tầng</strong><span>Baseline 7 snapshot sạch, Grafana, Evidently, webhook</span></div>
@@ -338,7 +338,7 @@ body:hover #nav, #nav:focus-within { opacity: 1; }
     <text x="266" y="308" text-anchor="middle" font-size="12" fill="#434b56">2026-11-27 → 2019-10-01</text>
     <rect x="16" y="340" width="324" height="52" rx="9" fill="#fff" stroke="#93c5fd"/>
     <text x="178" y="362" text-anchor="middle" font-size="13" font-weight="650">2 môi trường: Airflow ↔ /opt/fsmon-venv</text>
-    <text x="178" y="381" text-anchor="middle" font-size="12" fill="#434b56">Task chỉ gọi python -m fsmon.cli</text>
+    <text x="178" y="381" text-anchor="middle" font-size="12" fill="#434b56">Task: ExternalPythonOperator → fsmon.tasks</text>
 
     <rect x="392" y="262" width="210" height="66" rx="9" fill="#fff" stroke="#d97706"/>
     <text x="497" y="289" text-anchor="middle" font-size="14" font-weight="700">PostgreSQL 17</text>
@@ -425,8 +425,8 @@ RUN uv sync --frozen --no-dev --no-install-project</div>
 <!-- 4 · DAG & ĐỒNG HỒ PHÁT LẠI -->
 <section class="slide" data-section="01 · Lập lịch &amp; điều phối" data-title="DAG snapshot_pipeline và đồng hồ phát lại">
   <div class="head-row"><span class="kicker p1">01 · Lập lịch &amp; điều phối</span><span class="badge">dags/snapshot_pipeline.py · config/pipeline.yaml</span></div>
-  <h2>DAG chỉ gọi CLI và đồng hồ phát lại</h2>
-  <p class="lead">Mỗi lần chạy DAG ứng với đúng một <code>snapshot_ts</code>. Mọi logic nằm trong CLI <code>fsmon</code>, nên cùng một luồng chạy được trong Airflow lẫn khi test hay backfill local.</p>
+  <h2>DAG dùng ExternalPythonOperator và đồng hồ phát lại</h2>
+  <p class="lead">Mỗi lần chạy DAG ứng với đúng một <code>snapshot_ts</code>. Mọi logic nằm trong <code>fsmon</code>; Airflow và CLI gọi cùng các hàm trong <code>fsmon.tasks</code>, nên chạy trong Airflow hay chạy tay đều đi chung một đường code.</p>
   <div class="body grid g2">
     <div class="card">
       <h3>Cấu trúc DAG <code>snapshot_pipeline</code></h3>
@@ -437,7 +437,7 @@ transform ─▶ audit ─▶ <span class="k">gate()</span>
                       └─ fail ──────▶ quarantine ────────┴─▶ report
                                         <span class="c">report: TriggerRule.ALL_DONE</span></div>
       <ul>
-        <li><strong>Cổng rẽ nhánh không chứa logic:</strong> <code>gate()</code> gọi <code>fsmon decision</code>, đọc quyết định do <code>runner.py</code> ghi vào <code>manifest.json</code>.</li>
+        <li><strong>Mỗi task là một <code>ExternalPythonOperator</code>:</strong> Airflow chạy hàm bằng Python của <code>/opt/fsmon-venv</code>, hàm gọi thẳng <code>fsmon.tasks</code>; <code>gate</code> dùng bản rẽ nhánh và chỉ đọc quyết định do <code>runner.py</code> ghi.</li>
         <li><strong>Luôn chốt run:</strong> <code>report</code> chạy với <code>ALL_DONE</code> để ghi thời gian và trạng thái cả khi bước trước lỗi.</li>
         <li><strong>Chạy tay một mốc:</strong> trigger với conf <code>{"snapshot_ts": "…"}</code>; mặc định dùng logical date qua đồng hồ phát lại.</li>
       </ul>

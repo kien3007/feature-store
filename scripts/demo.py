@@ -17,7 +17,7 @@ import logging
 import sys
 from datetime import timedelta
 
-from fsmon.cli import _quiet_libraries
+from fsmon.cli import hide_library_warnings
 from fsmon.config import load_settings, parse_snapshot_ts
 from fsmon.publish import feature_store
 from fsmon.runner import approve, run_snapshot
@@ -38,7 +38,7 @@ def main() -> int:
     ap.add_argument("--start", help="snapshot_ts đầu tiên của demo (mặc định: ngày sau snapshot gần nhất)")
     ap.add_argument("--pause", action="store_true", help="dừng chờ Enter giữa các bước")
     a = ap.parse_args()
-    _quiet_libraries()
+    hide_library_warnings()
     for s in (sys.stdout, sys.stderr):
         s.reconfigure(encoding="utf-8")
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
