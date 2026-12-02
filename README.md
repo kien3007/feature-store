@@ -5,11 +5,11 @@ snapshot trước khi cho nó vào online store. Cổng chất lượng (`fsmon`
 
 ```mermaid
 flowchart LR
-    SRC[dataset/*.csv] -->|fsmon ingest| RAW[data/raw<br/>Parquet]
-    RAW -->|transform<br/>DuckDB SQL| STG[data/staging<br/>snapshot_ts=...]
+    SRC[dataset/*.csv] -->|fsmon ingest| RAW[schema raw<br/>PostgreSQL]
+    RAW -->|transform<br/>SQL| STG[schema staging<br/>sYYYYMMDD_view]
     STG -->|audit<br/>14 metric| GATE{cổng<br/>runner.py}
-    GATE -->|pass / warn| PUB[data/published<br/>batch source Feast]
-    GATE -->|fail| Q[data/quarantine]
+    GATE -->|pass / warn| PUB[schema published<br/>offline store Feast]
+    GATE -->|fail| Q[schema quarantine]
     PUB -->|materialize| ON[(online store<br/>SQLite)]
     ON -->|verify<br/>online vs published| PUB
     GATE -. metrics .-> PG[(PostgreSQL<br/>snapshot_runs<br/>snapshot_metrics)]
@@ -18,7 +18,7 @@ flowchart LR
     AF[Airflow 3<br/>DAG snapshot_pipeline] -. ExternalPythonOperator<br/>gọi fsmon.tasks .-> STG
 ```
 
-Feast chỉ đọc từ `data/published/`, nên snapshot chưa qua cổng không thể vào training hay serving.
+Dữ liệu gốc và feature nằm trong PostgreSQL, chia 4 schema: `raw`, `staging`, `published`, `quarantine`. Feast chỉ đọc schema `published`, nên snapshot chưa qua cổng không thể vào training hay serving.
 
 ![Tổng quan](docs/img/overview.png)
 
@@ -36,11 +36,11 @@ Feast chỉ đọc từ `data/published/`, nên snapshot chưa qua cổng không
 | `make snapshot` chạy trọn raw → staging → audit → publish → materialize | Đạt (local và trong Airflow) |
 | Chạy lại cùng `snapshot_ts` không sinh bản trùng (có pytest) | Đạt (`test_publish_twice_same_snapshot_no_duplicates`) |
 | Backfill ≥ 30 snapshot, dashboard có xu hướng | Đạt: 30 snapshot qua CLI và 30 qua `airflow backfill create` |
-| Schedule tự chạy ≥ 3 chu kỳ liên tiếp | **1/3**: lần chạy theo lịch 2026-11-27 thành công; 2 chu kỳ còn lại chạy lúc 00:00 UTC các ngày 2026-11-28 và 2026-11-29 nếu Docker vẫn bật |
+| Schedule tự chạy ≥ 3 chu kỳ liên tiếp | Đạt: 6 chu kỳ liên tiếp (27/11 → 02/12/2026) đều thành công, không can thiệp |
 | Mỗi blocker có test chặn đúng snapshot lỗi | Đạt |
 | Sau fail, online store giữ snapshot tốt gần nhất | Đạt (test + demo) |
 | `make up` dựng PostgreSQL và Grafana; dashboard, alert rule tự nạp; alert thử gửi được | Đạt: thông báo nhận tại `http://localhost:8088/alerts` |
-| CI xanh: lint, test, `feast plan` | Lint, test, `feast plan` xanh trên máy; workflow chưa chạy trên GitHub vì code chưa được commit và push |
+| CI xanh: lint, test, `feast plan` | Đạt: CI xanh trên mọi PR đã merge |
 | README có sơ đồ, hướng dẫn, ảnh dashboard | Đạt |
 
 ## Dataset
@@ -83,7 +83,7 @@ hoặc shell Linux.
 ```bash
 uv sync                    # môi trường pipeline (Python 3.11, phiên bản ghim trong uv.lock)
 make up                    # PostgreSQL + Grafana + fsmon-web, tạo bảng metrics
-make ingest                # dataset/*.csv -> data/raw/*.parquet (~10 giây)
+make ingest                # dataset/*.csv -> schema raw trong PostgreSQL (~2 phút, ~1,8 GB)
 make backfill              # 30 snapshot 2019-09-01..2019-09-30 (~2-3 giây mỗi snapshot)
 make demo                  # kịch bản demo 5 phút (mục dưới)
 make airflow               # Airflow 3 trong Docker, DAG snapshot_pipeline chạy @daily
@@ -98,10 +98,9 @@ make airflow               # Airflow 3 trong Docker, DAG snapshot_pipeline chạ
 | http://localhost:8088/alerts.html | Thông báo Grafana đã gửi tới contact point webhook (JSON ở `/alerts`) |
 | `data/alerts.log` | Dấu vết cảnh báo do `runner.py` ghi, vẫn có khi Grafana tắt |
 
-Chạy pipeline không cần Docker (kho metrics SQLite):
+Mọi lệnh đều cần PostgreSQL đang chạy (`make up`). Chạy tay một snapshot:
 
 ```bash
-export FSMON_DB_DSN=sqlite:///$PWD/data/metrics.db
 uv run fsmon init-db && uv run fsmon run --snapshot-ts 2019-09-01
 ```
 
@@ -112,9 +111,9 @@ uv run fsmon init-db && uv run fsmon run --snapshot-ts 2019-09-01
 | `transform` | raw → staging cho một mốc; tạo run mới |
 | `audit` | chạy mọi check, ghi metrics vào PostgreSQL, ra quyết định cổng |
 | `decision` | in `pass` / `warn` / `fail` (task rẽ nhánh của DAG đọc lệnh này) |
-| `publish` | xóa hàng cùng `snapshot_ts` trong `published/`, chèn snapshot mới, `feast apply` nếu định nghĩa đổi, materialize |
+| `publish` | trong một transaction: xóa hàng cùng `snapshot_ts` trong bảng `published.<view>` rồi chèn snapshot mới; `feast apply` nếu định nghĩa đổi; materialize |
 | `verify` | lấy mẫu 300 entity, so online với published; lệch quá ngưỡng thì `failed_after_gate` và khôi phục |
-| `quarantine` | chuyển staging sang `quarantine/`, cảnh báo |
+| `quarantine` | chuyển các bảng của snapshot từ schema `staging` sang `quarantine`, cảnh báo |
 | `report` | chốt run, tính `run_duration_s`, sinh báo cáo Evidently nếu warn/fail |
 | `run` / `backfill` | trọn chuỗi cho một mốc / một dải mốc |
 | `approve` | publish một snapshot đang quarantine, lưu người duyệt và lý do |
@@ -198,7 +197,7 @@ bị bỏ qua (màu hồng) vì cổng cho đi nhánh `publish`.
 
 ## Airflow
 
-Đã chạy thật: 1 lần theo lịch + 30 lần backfill (`make airflow-backfill`), tất cả thành công, 1/30 snapshot warn
+Đã chạy thật: 30 lần backfill (`make airflow-backfill`) và 6 chu kỳ theo lịch liên tiếp (27/11 → 02/12/2026), tất cả thành công; 1/30 snapshot backfill warn
 (`run_duration_s` khi máy đang bận chạy pytest song song: đúng là điều check advisory cần bắt).
 
 DAG `dags/snapshot_pipeline.py` gồm các task `ExternalPythonOperator`: Airflow chạy hàm của từng task bằng Python của môi trường pipeline (`/opt/fsmon-venv`), hàm đó gọi thẳng `fsmon.tasks`. Các bước: `transform → audit → gate ─┬ publish → verify ┬ report`, với nhánh
@@ -209,7 +208,7 @@ còn lại của gate là `quarantine` dẫn vào `report`.
 ## Test và CI
 
 ```bash
-make test        # 33 test, gồm 2 test tích hợp Feast thật (~2 phút)
+make test        # 35 test, gồm 2 test tích hợp Feast thật; cần PostgreSQL (make up)
 make test-fast   # bỏ test tích hợp
 make lint
 make plan        # feast plan
@@ -243,6 +242,6 @@ tests/             pytest trên dữ liệu tổng hợp
 | --- | --- | --- |
 | WSL2 Ubuntu làm môi trường chính | Pipeline chạy native trên Windows bằng uv; Airflow, PostgreSQL, Grafana trong Docker | Máy chưa có distro Ubuntu; Feast 0.68 chạy được trên Windows; Airflow không chạy native trên Windows nên đặt vào container |
 | `feast materialize-incremental` | `materialize` với cửa sổ ±1 phút quanh `snapshot_ts` | Dữ liệu phát lại nằm ở 2019, còn mốc bắt đầu mặc định "now − ttl" của incremental thuộc năm 2026, nên incremental không materialize được gì; materialize tường minh cũng đảm bảo duyệt tay snapshot cũ không ghi đè online |
-| Offline store `duckdb` nếu được | `file` | Offline store duckdb của Feast 0.68 cần thêm `ibis` |
+| Offline store `duckdb` nếu được, dữ liệu dạng Parquet | Offline store `postgres`; dữ liệu gốc và feature trong PostgreSQL | Một nơi lưu duy nhất, truy vấn được bằng SQL, publish và quarantine là thao tác SQL nguyên tử. Đổi lại: dữ liệu gốc chiếm ~1,8 GB (Parquet 165 MB), ingest ~2 phút, test cần PostgreSQL |
 | Khôi phục online bằng cách dựng lại file | Xóa dữ liệu trong các bảng online rồi materialize snapshot tốt | Trên Windows, file SQLite đang mở không xóa được |
 | `run_duration_s` > 2× trung vị | Thời gian xử lý, sàn 10 giây | Xem mục hiệu chỉnh |

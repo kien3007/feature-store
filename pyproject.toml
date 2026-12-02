@@ -8,9 +8,8 @@ authors = [
 requires-python = ">=3.11,<3.13"
 # Ghim đúng phiên bản: hành vi Feast và Evidently đổi giữa các bản.
 dependencies = [
-    "duckdb==2.0.1",
     "evidently==0.7.23",
-    "feast==0.68.0",
+    "feast[postgres]==0.68.0",
     "numpy==2.4.6",
     "pandas==2.3.3",
     "psycopg[binary]==3.3.9",

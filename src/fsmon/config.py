@@ -2,13 +2,13 @@
 Đọc cấu hình của dự án.
 
 Dự án có 2 file cấu hình (định dạng YAML):
-  - config/pipeline.yaml : thư mục dữ liệu, chu kỳ chạy, DuckDB, địa chỉ PostgreSQL...
+  - config/pipeline.yaml : địa chỉ PostgreSQL, tên schema, chu kỳ chạy, thư mục báo cáo...
   - config/checks.yaml   : danh sách feature của từng view (kiểu, null, miền giá trị)
                            và ngưỡng warn/fail của từng check
 
 Hàm load_settings() đọc 2 file này rồi trả về một đối tượng Settings.
 Hầu hết các hàm khác trong dự án nhận `settings` làm tham số đầu tiên,
-để biết dữ liệu nằm ở thư mục nào và ngưỡng của từng check là bao nhiêu.
+để biết dữ liệu nằm ở bảng nào và ngưỡng của từng check là bao nhiêu.
 """
 
 import os
@@ -29,26 +29,29 @@ class Settings:
         self.pipeline = pipeline  # nội dung file pipeline.yaml (dạng dict)
         self.checks = checks  # nội dung file checks.yaml (dạng dict)
 
-        # ---- Các thư mục dữ liệu (đổi đường dẫn tương đối thành đường dẫn đầy đủ) ----
+        # ---- Các thư mục trên đĩa ----
         paths = pipeline["paths"]
         self.source_dir = self.full_path(paths["source_dir"])  # dataset/ : file CSV gốc
-        self.raw_dir = self.full_path(paths["raw"])  # data/raw/ : Parquet đã chuẩn hóa
-        self.staging_dir = self.full_path(paths["staging"])  # data/staging/ : snapshot chờ kiểm tra
-        self.published_dir = self.full_path(paths["published"])  # data/published/ : snapshot đã qua cổng
-        self.quarantine_dir = self.full_path(paths["quarantine"])  # data/quarantine/ : snapshot bị chặn
         self.reports_dir = self.full_path(paths["reports"])  # data/reports/ : báo cáo Evidently
         self.alerts_log = self.full_path(paths["alerts_log"])  # data/alerts.log
         self.feature_repo = self.full_path(paths["feature_repo"])  # feature_repo/ : định nghĩa Feast
+        self.data_dir = self.root / "data"  # online store (SQLite) và registry của Feast
 
-        # ---- Kho metrics (PostgreSQL). Biến môi trường FSMON_DB_DSN được ưu tiên hơn file YAML ----
+        # ---- Cơ sở dữ liệu chứa dữ liệu gốc và feature (PostgreSQL) ----
+        # Biến môi trường FSMON_DATA_DSN được ưu tiên hơn file YAML
+        self.data_dsn = os.environ.get("FSMON_DATA_DSN") or pipeline["data_db"]["dsn"]
+        # Tiền tố tên schema: để trống khi chạy thật; test đặt tiền tố riêng, ví dụ "t1a2b_"
+        prefix = os.environ.get("FSMON_SCHEMA_PREFIX", pipeline["data_db"].get("schema_prefix", ""))
+        self.raw_schema = prefix + "raw"
+        self.staging_schema = prefix + "staging"
+        self.published_schema = prefix + "published"
+        self.quarantine_schema = prefix + "quarantine"
+
+        # ---- Kho metrics (PostgreSQL hoặc SQLite khi test). FSMON_DB_DSN được ưu tiên ----
         self.dsn = os.environ.get("FSMON_DB_DSN") or pipeline["metrics_db"]["dsn"]
 
         # ---- Chu kỳ chạy: hằng ngày = 24 giờ ----
         self.period = timedelta(hours=float(pipeline["schedule"]["period_hours"]))
-
-        # ---- DuckDB: giới hạn RAM và số luồng ----
-        self.duckdb_memory_limit = os.environ.get("FSMON_DUCKDB_MEMORY_LIMIT") or pipeline["duckdb"]["memory_limit"]
-        self.duckdb_threads = int(pipeline["duckdb"].get("threads", 4))
 
         # ---- Quần thể khách hàng: khách có giao dịch trong N ngày trước snapshot ----
         self.active_window_days = int(pipeline["population"]["active_window_days"])
@@ -71,13 +74,31 @@ class Settings:
         """Cấu hình của một check trong checks.yaml, ví dụ check_cfg("psi") -> {severity, warn, fail, bins}."""
         return self.checks["checks"][check_name]
 
-    def staging_snapshot_dir(self, snapshot_ts: datetime) -> Path:
-        """Thư mục staging của một snapshot, ví dụ data/staging/snapshot_ts=2019-10-01."""
-        return self.staging_dir / f"snapshot_ts={snapshot_ts:%Y-%m-%d}"
+    # ---- Tên bảng trong PostgreSQL ----
 
-    def quarantine_snapshot_dir(self, snapshot_ts: datetime) -> Path:
-        """Thư mục quarantine của một snapshot, ví dụ data/quarantine/snapshot_ts=2019-10-03."""
-        return self.quarantine_dir / f"snapshot_ts={snapshot_ts:%Y-%m-%d}"
+    def raw_table(self, name: str) -> str:
+        """Bảng dữ liệu gốc, ví dụ raw_table("transactions") -> raw.transactions."""
+        return f"{self.raw_schema}.{name}"
+
+    def snapshot_table_name(self, view: str, snapshot_ts: datetime) -> str:
+        """Tên bảng (không kèm schema) của một view trong một snapshot, ví dụ s20191001_customer_activity_7d."""
+        return f"s{snapshot_ts:%Y%m%d}_{view}"
+
+    def staging_table(self, view: str, snapshot_ts: datetime) -> str:
+        """Bảng staging của một view trong một snapshot, ví dụ staging.s20191001_customer_activity_7d."""
+        return f"{self.staging_schema}.{self.snapshot_table_name(view, snapshot_ts)}"
+
+    def quarantine_table(self, view: str, snapshot_ts: datetime) -> str:
+        """Bảng của snapshot bị chặn, ví dụ quarantine.s20191003_customer_activity_7d."""
+        return f"{self.quarantine_schema}.{self.snapshot_table_name(view, snapshot_ts)}"
+
+    def published_table(self, view: str) -> str:
+        """Bảng published của một view (nguồn dữ liệu của Feast), ví dụ published.customer_activity_7d."""
+        return f"{self.published_schema}.{view}"
+
+    def manifest_table(self) -> str:
+        """Bảng lưu manifest (ghi chú) của từng snapshot."""
+        return f"{self.staging_schema}.snapshot_manifests"
 
     def snapshot_from_logical(self, logical_date) -> datetime:
         """

@@ -1,7 +1,7 @@
 """
 Bước VERIFY: sau khi publish, kiểm tra online store có trả đúng dữ liệu không.
 
-Cách làm: lấy 300 khách hàng trong published/, hỏi online store giá trị feature của họ,
+Cách làm: lấy 300 khách hàng trong bảng published, hỏi online store giá trị feature của họ,
 rồi so từng giá trị. Tỷ lệ khớp dưới 99% là có vấn đề (ví dụ materialize lỗi giữa chừng).
 Ngoài ra đo luôn độ trễ khi đọc feature (online_get_p95_ms).
 """
@@ -12,7 +12,7 @@ import time
 import numpy as np
 
 from fsmon.checks import INFO, grade
-from fsmon.db import connect, sql_path
+from fsmon.db import connect, query_rows, timestamptz_sql
 from fsmon.publish import feature_store
 from fsmon.store import Metric
 
@@ -44,7 +44,7 @@ def same_value(online_value, published_value) -> bool:
 
 def verify(settings, store, run_id: str, snapshot_ts) -> tuple:
     """
-    So online store với published/ cho từng feature view.
+    So online store với bảng published cho từng feature view.
     Trả về (danh sách Metric, ok). ok = False nghĩa là có view khớp dưới ngưỡng fail.
     """
     serving = store.serving_snapshot()  # snapshot đang phục vụ online
@@ -54,8 +54,8 @@ def verify(settings, store, run_id: str, snapshot_ts) -> tuple:
     cfg = settings.check_cfg("online_match_rate")
     sample_size = int(settings.pipeline["verify"]["sample_size"])
     feast_store = feature_store(settings)
-    con = connect(settings)
-    serving_sql = f"TIMESTAMPTZ '{serving:%Y-%m-%d %H:%M:%S}+00'"
+    conn = connect(settings)
+    serving_sql = timestamptz_sql(serving)
 
     metrics = []
     ok = True
@@ -63,16 +63,17 @@ def verify(settings, store, run_id: str, snapshot_ts) -> tuple:
 
     for view, spec in settings.views.items():
         features = list(spec["features"])
-        published_file = settings.published_dir / f"{view}.parquet"
         column_list = ", ".join(f'"{feature}"' for feature in features)
 
-        # 1. Lấy mẫu khách hàng từ published/. Sắp theo hash để mẫu cố định (chạy lại ra cùng mẫu).
-        published_rows = con.execute(
+        # 1. Lấy mẫu khách hàng từ bảng published.
+        #    Sắp theo md5 của (client_id + ngày) để mẫu cố định: chạy lại ra cùng mẫu.
+        published_rows = query_rows(
+            conn,
             f"SELECT client_id, {column_list} "
-            f"FROM read_parquet({sql_path(published_file)}, hive_partitioning=false) "
+            f"FROM {settings.published_table(view)} "
             f"WHERE event_timestamp = {serving_sql} "
-            f"ORDER BY hash(client_id, {serving:%Y%m%d}) LIMIT {sample_size}"
-        ).fetchall()
+            f"ORDER BY md5(client_id::text || '{serving:%Y%m%d}') LIMIT {sample_size}",
+        )
 
         if not published_rows:
             ok = False
@@ -168,5 +169,5 @@ def verify(settings, store, run_id: str, snapshot_ts) -> tuple:
             )
         )
 
-    con.close()
+    conn.close()
     return metrics, ok

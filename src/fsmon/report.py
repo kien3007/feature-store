@@ -11,23 +11,29 @@ import html
 import logging
 from pathlib import Path
 
-from fsmon.db import connect, sql_path
+import pandas as pd
+
+from fsmon.db import connect, table_exists, timestamptz_sql
 
 log = logging.getLogger(__name__)
 
 
-def read_baseline(settings, con, view: str, baseline_runs: list):
+def read_table(conn, sql: str) -> pd.DataFrame:
+    """Chạy câu SELECT và trả kết quả dạng DataFrame của pandas."""
+    cursor = conn.execute(sql)
+    column_names = [column.name for column in cursor.description]
+    return pd.DataFrame(cursor.fetchall(), columns=column_names)
+
+
+def read_baseline(settings, conn, view: str, baseline_runs: list):
     """Đọc dữ liệu baseline của một view (các snapshot đã publish trước đó) thành DataFrame."""
-    published_file = settings.published_dir / f"{view}.parquet"
-    if not baseline_runs or not published_file.exists():
+    published = settings.published_table(view)
+    if not baseline_runs or not table_exists(conn, published):
         return None
     timestamps = []
     for run in baseline_runs:
-        timestamps.append(f"TIMESTAMPTZ '{run['snapshot_ts']:%Y-%m-%d %H:%M:%S}+00'")
-    return con.execute(
-        f"SELECT * FROM read_parquet({sql_path(published_file)}, hive_partitioning=false) "
-        f"WHERE event_timestamp IN ({', '.join(timestamps)})"
-    ).df()
+        timestamps.append(timestamptz_sql(run["snapshot_ts"]))
+    return read_table(conn, f"SELECT * FROM {published} WHERE event_timestamp IN ({', '.join(timestamps)})")
 
 
 def format_number(value) -> str:
@@ -36,17 +42,16 @@ def format_number(value) -> str:
     return f"{value:.6g}"
 
 
-def build_evidently_report(settings, con, view: str, spec: dict, snapshot_folder: Path, baseline_runs, output_dir):
+def build_evidently_report(settings, conn, view: str, spec: dict, snapshot_table: str, baseline_runs, output_dir):
     """Sinh báo cáo Evidently cho một view. Trả về tên file HTML, hoặc None nếu không sinh được."""
     from evidently import DataDefinition, Dataset, Report
     from evidently.presets import DataDriftPreset, DataSummaryPreset
 
-    current_file = snapshot_folder / f"{view}.parquet"
-    if not current_file.exists():
+    if not table_exists(conn, snapshot_table):
         return None
 
-    current = con.execute(f"SELECT * FROM read_parquet({sql_path(current_file)}, hive_partitioning=false)").df()
-    baseline = read_baseline(settings, con, view, baseline_runs)
+    current = read_table(conn, f"SELECT * FROM {snapshot_table}")
+    baseline = read_baseline(settings, conn, view, baseline_runs)
 
     # Chọn feature có mặt ở cả 2 bảng, rồi chia thành cột số và cột phân loại
     numeric_columns = []
@@ -82,23 +87,30 @@ def build_evidently_report(settings, con, view: str, spec: dict, snapshot_folder
         return None
 
 
-def build_reports(settings, store, run: dict, snapshot_folder: Path) -> str:
-    """Sinh báo cáo cho mọi view và trang index.html. Trả về URL của index.html."""
+def build_reports(settings, store, run: dict, area: str) -> str:
+    """
+    Sinh báo cáo cho mọi view và trang index.html. Trả về URL của index.html.
+    area: snapshot đang nằm ở "staging" hay "quarantine".
+    """
     snapshot_ts = run["snapshot_ts"]
     relative_dir = Path(f"{snapshot_ts:%Y-%m-%d}") / run["run_id"][:8]
     output_dir = settings.reports_dir / relative_dir
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    con = connect(settings)
+    conn = connect(settings)
     baseline_runs = store.published_runs(before=snapshot_ts, limit=settings.baseline_window)
 
     # 1. Một báo cáo Evidently cho mỗi view
     links = []
     for view, spec in settings.views.items():
-        file_name = build_evidently_report(settings, con, view, spec, snapshot_folder, baseline_runs, output_dir)
+        if area == "quarantine":
+            snapshot_table = settings.quarantine_table(view, snapshot_ts)
+        else:
+            snapshot_table = settings.staging_table(view, snapshot_ts)
+        file_name = build_evidently_report(settings, conn, view, spec, snapshot_table, baseline_runs, output_dir)
         if file_name:
             links.append((view, file_name))
-    con.close()
+    conn.close()
 
     # 2. Bảng các metric warn/fail
     table_rows = ""

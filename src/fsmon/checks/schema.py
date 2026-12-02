@@ -4,29 +4,28 @@ Check về cấu trúc dữ liệu:
   - key_duplicate_rate : có khách hàng nào bị lặp dòng không
 """
 
-import pyarrow as pa
-import pyarrow.parquet as pq
-
 from fsmon.checks import FAIL, PASS, WARN, grade, new_metric
+from fsmon.db import table_columns
+
+# Tên kiểu của PostgreSQL -> tên kiểu dùng trong checks.yaml
+POSTGRES_TYPE_NAMES = {
+    "bigint": "int64",
+    "integer": "int32",
+    "smallint": "int16",
+    "double precision": "double",
+    "real": "float32",
+    "numeric": "numeric",
+    "text": "string",
+    "character varying": "string",
+    "timestamp with time zone": "timestamp",
+    "timestamp without time zone": "timestamp",
+    "boolean": "bool",
+}
 
 
-def arrow_type_name(arrow_type) -> str:
-    """Đổi kiểu dữ liệu của file Parquet sang tên kiểu dùng trong checks.yaml."""
-    if pa.types.is_int64(arrow_type):
-        return "int64"
-    if pa.types.is_integer(arrow_type):
-        return f"int{arrow_type.bit_width}"  # ví dụ int32: sai kiểu so với int64
-    if pa.types.is_floating(arrow_type):
-        if arrow_type.bit_width == 64:
-            return "double"
-        return f"float{arrow_type.bit_width}"
-    if pa.types.is_string(arrow_type) or pa.types.is_large_string(arrow_type):
-        return "string"
-    if pa.types.is_timestamp(arrow_type):
-        return "timestamp"
-    if pa.types.is_boolean(arrow_type):
-        return "bool"
-    return str(arrow_type)
+def postgres_type_name(data_type: str) -> str:
+    """Đổi kiểu dữ liệu của PostgreSQL sang tên kiểu dùng trong checks.yaml (kiểu lạ thì giữ nguyên)."""
+    return POSTGRES_TYPE_NAMES.get(data_type, data_type)
 
 
 def expected_columns(ctx) -> dict:
@@ -46,10 +45,10 @@ def schema_match(ctx) -> list:
     """
     expected = expected_columns(ctx)
 
-    # Đọc schema của file Parquet: {tên cột: kiểu}
+    # Đọc danh sách cột của bảng staging: {tên cột: kiểu}
     actual = {}
-    for field in pq.read_schema(ctx.staging_path):
-        actual[field.name] = arrow_type_name(field.type)
+    for column, data_type in table_columns(ctx.conn, ctx.table).items():
+        actual[column] = postgres_type_name(data_type)
 
     missing = []  # cột thiếu
     changed = []  # cột sai kiểu
@@ -97,7 +96,7 @@ def key_duplicate_rate(ctx) -> list:
     if "client_id" not in ctx.usable:
         return []
 
-    row_count, distinct_keys = ctx.con.execute(
+    row_count, distinct_keys = ctx.conn.execute(
         f"SELECT count(*), count(DISTINCT (client_id, event_timestamp)) FROM {ctx.staging_table()}"
     ).fetchone()
 

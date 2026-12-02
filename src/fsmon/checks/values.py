@@ -18,12 +18,12 @@ def quote(column: str) -> str:
 
 def count_rows(ctx, condition: str) -> int:
     """Đếm số dòng trong file staging thỏa một điều kiện SQL."""
-    return ctx.con.execute(f"SELECT count(*) FROM {ctx.staging_table()} WHERE {condition}").fetchone()[0]
+    return ctx.conn.execute(f"SELECT count(*) FROM {ctx.staging_table()} WHERE {condition}").fetchone()[0]
 
 
 def value_checks(ctx) -> list:
     """Chạy 4 loại check giá trị cho mọi feature có cột hợp lệ."""
-    total_rows = ctx.con.execute(f"SELECT count(*) FROM {ctx.staging_table()}").fetchone()[0]
+    total_rows = ctx.conn.execute(f"SELECT count(*) FROM {ctx.staging_table()}").fetchone()[0]
 
     metrics = []
     for feature, spec in ctx.features.items():
@@ -91,7 +91,11 @@ def check_null_rate(ctx, feature, spec, column, total_rows):
 
 def check_inf_nan(ctx, feature, column):
     """Số giá trị vô cực hoặc NaN; có là fail."""
-    bad_count = count_rows(ctx, f"isnan({column}) OR isinf({column})")
+    # Trong PostgreSQL, NaN và vô cực là các giá trị đặc biệt của kiểu double precision
+    bad_count = count_rows(
+        ctx,
+        f"{column} = 'NaN'::double precision OR {column} IN ('Infinity'::double precision, '-Infinity'::double precision)",
+    )
     fail = ctx.cfg("inf_nan_count")["fail"]
     status = grade(bad_count, fail=fail)
     return new_metric(ctx, "value", "inf_nan_count", bad_count, status, feature=feature, fail=fail)
@@ -131,7 +135,7 @@ def check_out_of_range(ctx, feature, spec, column, total_rows):
 
 def check_distinct_count(ctx, feature, column, total_rows):
     """Số giá trị khác nhau. Chỉ còn 1 giá trị (feature thành hằng số) thì cảnh báo."""
-    distinct = ctx.con.execute(f"SELECT count(DISTINCT {column}) FROM {ctx.staging_table()}").fetchone()[0]
+    distinct = ctx.conn.execute(f"SELECT count(DISTINCT {column}) FROM {ctx.staging_table()}").fetchone()[0]
     warn = ctx.cfg("distinct_count")["warn"]
     if total_rows and distinct <= warn:
         status = WARN

@@ -3,14 +3,15 @@
 
 Thứ tự các bước (mỗi bước là một hàm step_... và cũng là một task trong Airflow):
 
-    step_transform  -> tính feature, ghi vào staging/
+    step_transform  -> tính feature, ghi vào các bảng staging
     step_audit      -> chạy 14 check, ghi metric, ra quyết định pass / warn / fail
     nếu fail:
-        step_quarantine -> chuyển snapshot sang quarantine/, cảnh báo
+        step_quarantine -> chuyển bảng của snapshot sang schema quarantine, cảnh báo
     nếu pass hoặc warn:
-        step_publish    -> ghi vào published/, đẩy vào online store
+        step_publish    -> ghi vào bảng published, đẩy vào online store
         step_verify     -> kiểm tra online store trả đúng dữ liệu
-    step_report     -> chốt thời gian chạy, trạng thái cuối, báo cáo Evidently
+    step_report     -> chốt thời gian chạy, trạng thái cuối, báo cáo Evidently,
+                       xóa bảng staging nếu snapshot đã publish
 
 run_snapshot() gọi lần lượt các bước trên. approve() là duyệt tay một snapshot bị chặn.
 
@@ -19,14 +20,12 @@ Quyết định pass / warn / fail luôn nằm ở file này; Grafana chỉ hi�
 
 import logging
 import os
-import shutil
 import statistics
 import subprocess
 import time
 import uuid
 from datetime import datetime
 from importlib.metadata import version
-from pathlib import Path
 
 from fsmon import alert
 from fsmon.checks import FAIL, INFO, WARN, CheckContext, grade, new_metric
@@ -34,10 +33,10 @@ from fsmon.checks.drift import drift_checks
 from fsmon.checks.schema import key_duplicate_rate, schema_match
 from fsmon.checks.values import value_checks
 from fsmon.checks.volume import entity_coverage, freshness_lag, row_count
-from fsmon.db import connect
+from fsmon.db import connect, execute, table_exists
 from fsmon.publish import publish, remove_from_published, restore_online
 from fsmon.store import Metric, utcnow
-from fsmon.transform import read_manifest, transform, write_manifest
+from fsmon.transform import manifest_area, read_manifest, transform, write_manifest
 
 log = logging.getLogger(__name__)
 
@@ -115,13 +114,13 @@ def decide(metrics: list) -> Decision:
 # ============================================================================
 
 
-def save_step_time(snapshot_folder: Path, step_name: str, seconds: float) -> None:
+def save_step_time(settings, snapshot_ts: datetime, step_name: str, seconds: float) -> None:
     """Ghi thời gian xử lý của một bước vào manifest (sau này cộng lại thành run_duration_s)."""
-    manifest = read_manifest(snapshot_folder)
+    manifest = read_manifest(settings, snapshot_ts)
     if "timings" not in manifest:
         manifest["timings"] = {}
     manifest["timings"][step_name] = round(seconds, 3)
-    write_manifest(snapshot_folder, manifest)
+    write_manifest(settings, snapshot_ts, manifest)
 
 
 def git_sha(settings) -> str:
@@ -142,20 +141,57 @@ def feast_version() -> str:
         return "unknown"
 
 
-def snapshot_dir(settings, snapshot_ts: datetime) -> Path:
-    """Thư mục đang chứa snapshot: staging/, hoặc quarantine/ nếu snapshot đã bị chặn."""
-    staging_folder = settings.staging_snapshot_dir(snapshot_ts)
-    if (staging_folder / "manifest.json").exists():
-        return staging_folder
-    quarantine_folder = settings.quarantine_snapshot_dir(snapshot_ts)
-    if (quarantine_folder / "manifest.json").exists():
-        return quarantine_folder
-    raise FileNotFoundError(f"không tìm thấy snapshot {snapshot_ts:%Y-%m-%d} trong staging/ hay quarantine/")
+def snapshot_area(settings, snapshot_ts: datetime) -> str:
+    """Snapshot đang nằm ở đâu: "staging", hoặc "quarantine" nếu đã bị chặn."""
+    area = manifest_area(settings, snapshot_ts)
+    if area is None:
+        raise FileNotFoundError(f"không tìm thấy snapshot {snapshot_ts:%Y-%m-%d} trong staging hay quarantine")
+    return area
 
 
 def current_run_id(settings, snapshot_ts: datetime) -> str:
     """run_id của lần chạy gần nhất cho snapshot này (đọc từ manifest)."""
-    return read_manifest(snapshot_dir(settings, snapshot_ts))["run_id"]
+    return read_manifest(settings, snapshot_ts)["run_id"]
+
+
+def move_snapshot_tables(settings, snapshot_ts: datetime, to_area: str) -> None:
+    """
+    Chuyển các bảng của một snapshot giữa schema staging và quarantine
+    (ALTER TABLE ... SET SCHEMA), rồi cập nhật vị trí trong manifest.
+    Làm trong một transaction: hoặc chuyển hết, hoặc không chuyển gì.
+    """
+    if to_area == "quarantine":
+        target_schema = settings.quarantine_schema
+    else:
+        target_schema = settings.staging_schema
+
+    conn = connect(settings)
+    with conn.transaction():
+        for view in settings.views:
+            if to_area == "quarantine":
+                source = settings.staging_table(view, snapshot_ts)
+                target = settings.quarantine_table(view, snapshot_ts)
+            else:
+                source = settings.quarantine_table(view, snapshot_ts)
+                target = settings.staging_table(view, snapshot_ts)
+            execute(conn, f"DROP TABLE IF EXISTS {target}")  # xóa bản cũ của cùng mốc (nếu có)
+            if table_exists(conn, source):
+                execute(conn, f"ALTER TABLE {source} SET SCHEMA {target_schema}")
+    conn.close()
+
+    manifest = read_manifest(settings, snapshot_ts)
+    write_manifest(settings, snapshot_ts, manifest, area=to_area)
+
+
+def drop_staging_tables(settings, snapshot_ts: datetime) -> None:
+    """
+    Xóa các bảng staging của một snapshot đã publish xong: dữ liệu đã nằm trong bảng published,
+    giữ lại chỉ làm schema staging phình ra mỗi ngày. Manifest vẫn được giữ.
+    """
+    conn = connect(settings)
+    for view in settings.views:
+        execute(conn, f"DROP TABLE IF EXISTS {settings.staging_table(view, snapshot_ts)}")
+    conn.close()
 
 
 # ============================================================================
@@ -181,7 +217,7 @@ def step_transform(settings, store, snapshot_ts: datetime, trigger: str = "manua
     except Exception as error:
         store.update_run(run_id, status="failed", reason=f"transform lỗi: {error}", finished_at=utcnow())
         raise
-    save_step_time(settings.staging_snapshot_dir(snapshot_ts), "transform", time.perf_counter() - start)
+    save_step_time(settings, snapshot_ts, "transform", time.perf_counter() - start)
     return run_id
 
 
@@ -206,32 +242,31 @@ def check_one_view(ctx: CheckContext) -> list:
 def step_audit(settings, store, snapshot_ts: datetime) -> Decision:
     """Chạy mọi check trên staging, ghi metric vào kho, ra quyết định của cổng."""
     start = time.perf_counter()
-    folder = settings.staging_snapshot_dir(snapshot_ts)
-    manifest = read_manifest(folder)
+    manifest = read_manifest(settings, snapshot_ts)
     run_id = manifest["run_id"]
 
     # 1. Baseline = tối đa 7 snapshot đã publish trước mốc này
     baseline = store.published_runs(before=snapshot_ts, limit=settings.baseline_window)
 
     # 2. Chạy check cho từng view
-    con = connect(settings)
+    conn = connect(settings)
     all_metrics = []
     for view in settings.views:
         ctx = CheckContext(
             settings=settings,
             store=store,
-            con=con,
+            conn=conn,
             view=view,
             snapshot_ts=snapshot_ts,
-            staging_path=folder / f"{view}.parquet",
+            table=settings.staging_table(view, snapshot_ts),
             manifest=manifest,
             baseline_runs=baseline,
         )
-        if not ctx.staging_path.exists():
+        if not table_exists(conn, ctx.table):
             all_metrics.append(new_metric(ctx, "schema", "schema_match", None, FAIL, detail="thiếu file staging"))
             continue
         all_metrics += check_one_view(ctx)
-    con.close()
+    conn.close()
 
     # 3. Ra quyết định và lưu kết quả vào kho metrics
     decision = decide(all_metrics)
@@ -259,7 +294,7 @@ def step_audit(settings, store, snapshot_ts: datetime) -> Decision:
     if "timings" not in manifest:
         manifest["timings"] = {}
     manifest["timings"]["audit"] = round(time.perf_counter() - start, 3)
-    write_manifest(folder, manifest)
+    write_manifest(settings, snapshot_ts, manifest)
 
     log.info("audit %s: %s %s", f"{snapshot_ts:%Y-%m-%d}", decision.health, decision.reason)
     return decision
@@ -267,7 +302,7 @@ def step_audit(settings, store, snapshot_ts: datetime) -> Decision:
 
 def step_decision(settings, snapshot_ts: datetime) -> str:
     """Đọc lại quyết định của cổng ("pass", "warn" hoặc "fail") từ manifest."""
-    manifest = read_manifest(snapshot_dir(settings, snapshot_ts))
+    manifest = read_manifest(settings, snapshot_ts)
     return manifest["gate"]["health"]
 
 
@@ -277,15 +312,9 @@ def step_decision(settings, snapshot_ts: datetime) -> str:
 
 
 def step_quarantine(settings, store, snapshot_ts: datetime, status: str = "quarantined") -> None:
-    """Chuyển snapshot từ staging/ sang quarantine/ (giữ nguyên để điều tra) và ghi cảnh báo."""
-    staging_folder = settings.staging_snapshot_dir(snapshot_ts)
-    manifest = read_manifest(staging_folder)
-
-    quarantine_folder = settings.quarantine_snapshot_dir(snapshot_ts)
-    quarantine_folder.parent.mkdir(parents=True, exist_ok=True)
-    if quarantine_folder.exists():
-        shutil.rmtree(quarantine_folder)  # xóa bản quarantine cũ của cùng mốc
-    shutil.move(str(staging_folder), str(quarantine_folder))
+    """Chuyển các bảng của snapshot từ staging sang quarantine (giữ nguyên để điều tra) và ghi cảnh báo."""
+    manifest = read_manifest(settings, snapshot_ts)
+    move_snapshot_tables(settings, snapshot_ts, to_area="quarantine")
 
     store.update_run(manifest["run_id"], status=status)
 
@@ -312,8 +341,7 @@ def step_quarantine(settings, store, snapshot_ts: datetime, status: str = "quara
 
 def step_publish(settings, store, snapshot_ts: datetime) -> dict:
     """Publish snapshot. Nếu publish lỗi giữa chừng thì gỡ ra và khôi phục online store."""
-    folder = settings.staging_snapshot_dir(snapshot_ts)
-    run_id = read_manifest(folder)["run_id"]
+    run_id = read_manifest(settings, snapshot_ts)["run_id"]
 
     run = store.get_run(run_id)
     if run["health"] == "fail":
@@ -325,7 +353,7 @@ def step_publish(settings, store, snapshot_ts: datetime) -> dict:
     except Exception as error:
         handle_failed_after_gate(settings, store, snapshot_ts, run_id, f"publish lỗi: {error}")
         raise
-    save_step_time(folder, "publish", time.perf_counter() - start)
+    save_step_time(settings, snapshot_ts, "publish", time.perf_counter() - start)
     return result
 
 
@@ -345,7 +373,7 @@ def step_verify(settings, store, snapshot_ts: datetime) -> bool:
         raise
 
     store.write_metrics(run_id, snapshot_ts, metrics)
-    save_step_time(snapshot_dir(settings, snapshot_ts), "verify", time.perf_counter() - start)
+    save_step_time(settings, snapshot_ts, "verify", time.perf_counter() - start)
 
     if not ok:
         failures = []
@@ -370,8 +398,8 @@ def handle_failed_after_gate(settings, store, snapshot_ts: datetime, run_id: str
     """
     Snapshot đã qua cổng nhưng hỏng ở bước publish hoặc verify:
       1. đánh dấu run là failed_after_gate
-      2. gỡ snapshot khỏi published/
-      3. chuyển staging sang quarantine/
+      2. gỡ snapshot khỏi bảng published
+      3. chuyển bảng staging sang quarantine
       4. dựng lại online store từ snapshot tốt gần nhất
       5. ghi cảnh báo
     """
@@ -379,7 +407,7 @@ def handle_failed_after_gate(settings, store, snapshot_ts: datetime, run_id: str
     store.update_run(run_id, status="failed_after_gate", health="fail", materialized=False, reason=reason)
     try:
         remove_from_published(settings, snapshot_ts)
-        if (settings.staging_snapshot_dir(snapshot_ts) / "manifest.json").exists():
+        if manifest_area(settings, snapshot_ts) == "staging":
             step_quarantine(settings, store, snapshot_ts, status="failed_after_gate")
 
         restored = restore_online(settings, store)
@@ -463,8 +491,8 @@ def step_report(settings, store, snapshot_ts: datetime) -> dict:
     """Bước cuối: ghi thời gian chạy, chốt trạng thái, sinh báo cáo Evidently nếu warn/fail, cảnh báo."""
     from fsmon.report import build_reports  # import trong hàm vì Evidently nạp khá lâu
 
-    folder = snapshot_dir(settings, snapshot_ts)
-    manifest = read_manifest(folder)
+    area = snapshot_area(settings, snapshot_ts)
+    manifest = read_manifest(settings, snapshot_ts)
     run_id = manifest["run_id"]
     run = store.get_run(run_id)
 
@@ -492,13 +520,17 @@ def step_report(settings, store, snapshot_ts: datetime) -> dict:
     # 3. Báo cáo Evidently cho snapshot warn hoặc fail
     if run["health"] in ("warn", "fail"):
         try:
-            report_url = build_reports(settings, store, run, folder)
+            report_url = build_reports(settings, store, run, area)
             store.update_run(run_id, report_url=report_url)
             run["report_url"] = report_url
         except Exception as error:
             log.warning("không sinh được báo cáo: %s", error)
 
-    # 4. Cảnh báo khi publish kèm warn (snapshot bị chặn đã được cảnh báo ở bước quarantine)
+    # 4. Snapshot đã publish: bảng staging không còn cần nữa
+    if run["status"] == "published":
+        drop_staging_tables(settings, snapshot_ts)
+
+    # 5. Cảnh báo khi publish kèm warn (snapshot bị chặn đã được cảnh báo ở bước quarantine)
     if run["status"] == "published" and run["health"] == "warn":
         alert.emit(
             settings,
@@ -519,21 +551,18 @@ def step_report(settings, store, snapshot_ts: datetime) -> dict:
 
 def approve(settings, store, snapshot_ts: datetime, reason: str, by: str) -> dict:
     """Duyệt tay: publish một snapshot đang bị quarantine và lưu người duyệt, lý do."""
-    quarantine_folder = settings.quarantine_snapshot_dir(snapshot_ts)
-    if not (quarantine_folder / "manifest.json").exists():
-        raise FileNotFoundError(f"snapshot {snapshot_ts:%Y-%m-%d} không nằm trong quarantine/")
-    run_id = read_manifest(quarantine_folder)["run_id"]
+    if manifest_area(settings, snapshot_ts) != "quarantine":
+        raise FileNotFoundError(f"snapshot {snapshot_ts:%Y-%m-%d} không nằm trong quarantine")
+    run_id = read_manifest(settings, snapshot_ts)["run_id"]
 
-    # 1. Chuyển snapshot từ quarantine/ về staging/
-    staging_folder = settings.staging_snapshot_dir(snapshot_ts)
-    if staging_folder.exists():
-        shutil.rmtree(staging_folder)
-    shutil.move(str(quarantine_folder), str(staging_folder))
+    # 1. Chuyển các bảng của snapshot từ quarantine về staging
+    move_snapshot_tables(settings, snapshot_ts, to_area="staging")
 
     # 2. Ghi người duyệt rồi publish và verify như bình thường
     store.update_run(run_id, approved_by=by, approval_reason=reason, approved_at=utcnow())
     result = publish(settings, store, snapshot_ts, run_id)
-    step_verify(settings, store, snapshot_ts)
+    if step_verify(settings, store, snapshot_ts):
+        drop_staging_tables(settings, snapshot_ts)
     alert.emit(settings, "warning", "snapshot_approved", snapshot_ts, run_id, by=by, reason=reason)
 
     result["run"] = store.get_run(run_id)

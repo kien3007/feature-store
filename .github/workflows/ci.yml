@@ -9,6 +9,28 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Test cần PostgreSQL: mỗi test tạo bộ schema riêng rồi xóa khi xong
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_USER: fsmon
+          POSTGRES_PASSWORD: fsmon
+          POSTGRES_DB: fsmon
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fsmon -d fsmon"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      FSMON_DATA_DSN: postgresql://fsmon:fsmon@localhost:5432/fsmon
+      # feature_store.yaml đọc thông tin kết nối từ các biến này (dùng cho bước feast plan)
+      FSMON_PG_HOST: localhost
+      FSMON_PG_PORT: "5432"
+      FSMON_PG_DB: fsmon
+      FSMON_PG_USER: fsmon
+      FSMON_PG_PASSWORD: fsmon
+      FSMON_PUBLISHED_SCHEMA: published
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

@@ -268,15 +268,15 @@ body:hover #nav, #nav:focus-within { opacity: 1; }
   <div><span class="kicker">Trình bày kỹ thuật · Feature Store</span></div>
   <h1>Feature Store với Feast &amp; <code>fsmon</code>
     <span class="subtitle">Lập lịch, luồng dữ liệu, feature engineering và giám sát sức khỏe</span></h1>
-  <div class="sub">Feature store chạy local, tự cập nhật hằng ngày bằng Airflow 3, tính feature point-in-time bằng DuckDB SQL, cập nhật theo mô hình write–audit–publish và chấm 14 metric sức khỏe trước khi đưa dữ liệu vào online store.</div>
+  <div class="sub">Feature store chạy local, tự cập nhật hằng ngày bằng Airflow 3, tính feature point-in-time bằng SQL ngay trong PostgreSQL, cập nhật theo mô hình write–audit–publish và chấm 14 metric sức khỏe trước khi đưa dữ liệu vào online store.</div>
   <div class="pillars">
     <div class="pillar"><div class="num" style="color:var(--accent)">01 · Lập lịch</div><strong>Airflow 3 &amp; đồng hồ phát lại</strong><span>ExternalPythonOperator, môi trường tách riêng, phát lại dữ liệu 2019</span></div>
-    <div class="pillar"><div class="num" style="color:var(--teal)">02 · Luồng dữ liệu</div><strong>Write–audit–publish</strong><span>Parquet, ghi idempotent, verify và rollback</span></div>
+    <div class="pillar"><div class="num" style="color:var(--teal)">02 · Luồng dữ liệu</div><strong>Write–audit–publish</strong><span>PostgreSQL, ghi idempotent, verify và rollback</span></div>
     <div class="pillar"><div class="num" style="color:var(--purple)">03 · Feature engineering</div><strong>4 view · 33 feature</strong><span>SQL point-in-time, không rò rỉ dữ liệu tương lai</span></div>
     <div class="pillar"><div class="num" style="color:var(--amber)">04 · Giám sát</div><strong>14 metric · cổng 3 tầng</strong><span>Baseline 7 snapshot sạch, Grafana, Evidently, webhook</span></div>
   </div>
   <div class="tags">
-    <span>Feast 0.68.0</span><span>Airflow 3.3.2</span><span>DuckDB 2.0.1</span><span>PostgreSQL 17.12</span><span>Grafana 12.4</span><span>Evidently 0.7.23</span><span>SQLite online store</span>
+    <span>Feast 0.68.0</span><span>Airflow 3.3.2</span><span>PostgreSQL 17.12</span><span>Grafana 12.4</span><span>Evidently 0.7.23</span><span>SQLite online store</span>
   </div>
   <div class="meta">KienNguyen · 12/2026 · github.com/kien3007/feature-store · <code>←</code> <code>→</code> chuyển slide · <code>G</code> mục lục · <code>+</code> <code>−</code> phóng to, thu nhỏ</div>
 </section>
@@ -305,15 +305,15 @@ body:hover #nav, #nav:focus-within { opacity: 1; }
     <text x="386" y="242" font-size="12" font-weight="700" fill="#b45309">04 · GIÁM SÁT SỨC KHỎE</text>
 
     <rect x="14" y="44" width="186" height="62" rx="9" fill="#fff" stroke="#a855f7" stroke-width="1.5"/>
-    <text x="107" y="71" text-anchor="middle" font-size="14" font-weight="700">data/raw/*.parquet</text>
+    <text x="107" y="71" text-anchor="middle" font-size="14" font-weight="700">schema raw</text>
     <text x="107" y="91" text-anchor="middle" fill="#434b56">13,3 triệu giao dịch</text>
     <rect x="14" y="122" width="186" height="56" rx="9" fill="#fff" stroke="#a855f7"/>
-    <text x="107" y="146" text-anchor="middle" font-size="14" font-weight="700">Transform DuckDB</text>
+    <text x="107" y="146" text-anchor="middle" font-size="14" font-weight="700">Transform SQL</text>
     <text x="107" y="165" text-anchor="middle" fill="#434b56">4 view · 33 feature (&lt; T)</text>
 
     <rect x="246" y="58" width="150" height="72" rx="9" fill="#fff" stroke="#0f766e" stroke-width="1.5"/>
     <text x="321" y="87" text-anchor="middle" font-size="14" font-weight="700">staging/</text>
-    <text x="321" y="107" text-anchor="middle" fill="#434b56">snapshot_ts=T + manifest</text>
+    <text x="321" y="107" text-anchor="middle" fill="#434b56">bảng sYYYYMMDD_view</text>
     <rect x="424" y="58" width="136" height="72" rx="9" fill="#fff" stroke="#0f766e" stroke-width="1.5"/>
     <text x="492" y="87" text-anchor="middle" font-size="14" font-weight="700">audit</text>
     <text x="492" y="107" text-anchor="middle" fill="#434b56">14 check vs baseline</text>
@@ -387,7 +387,7 @@ body:hover #nav, #nav:focus-within { opacity: 1; }
         <h3>Hai môi trường Python trong một image</h3>
         <ul>
           <li><strong>Airflow:</strong> Python của image <code>apache/airflow:3.3.2-python3.11</code>, cài theo constraints chính thức.</li>
-          <li><strong>Pipeline:</strong> <code>/opt/fsmon-venv</code>, cài bằng <code>uv sync --frozen</code> từ <code>uv.lock</code> (Feast, DuckDB, Evidently).</li>
+          <li><strong>Pipeline:</strong> <code>/opt/fsmon-venv</code>, cài bằng <code>uv sync --frozen</code> từ <code>uv.lock</code> (Feast kèm offline store PostgreSQL, Evidently).</li>
           <li><strong>Mã nguồn mount sẵn:</strong> repo gắn vào <code>/opt/project</code>; sửa code không cần build lại image.</li>
         </ul>
       </div>
@@ -396,7 +396,7 @@ body:hover #nav, #nav:focus-within { opacity: 1; }
         <ul>
           <li><code>LocalExecutor</code>, metadata DB là database <code>airflow</code> riêng trong PostgreSQL 17.</li>
           <li><code>max_active_runs=1</code>: snapshot publish đúng thứ tự thời gian, backfill không chạy song song.</li>
-          <li><code>PARALLELISM=4</code>; DuckDB giới hạn 4 GB trong container (6 GB khi chạy native).</li>
+          <li><code>PARALLELISM=4</code>; dữ liệu nằm trong PostgreSQL của Compose (<code>FSMON_DATA_DSN</code>).</li>
           <li>4 service: <code>airflow-init</code>, <code>airflow-apiserver</code> (:8080), <code>airflow-scheduler</code>, <code>airflow-dag-processor</code>.</li>
         </ul>
       </div>
@@ -411,7 +411,7 @@ body:hover #nav, #nav:focus-within { opacity: 1; }
 <span class="k">FSMON_ROOT:</span> /opt/project
 <span class="k">FSMON_PYTHON:</span> <span class="s">/opt/fsmon-venv/bin/python</span>
 <span class="k">FSMON_DB_DSN:</span> postgresql+psycopg://…@postgres/fsmon
-<span class="k">FSMON_DUCKDB_MEMORY_LIMIT:</span> 4GB
+<span class="k">FSMON_DATA_DSN:</span> postgresql://…@postgres/fsmon
 <span class="k">TZ:</span> UTC
 
 <span class="c"># airflow/Dockerfile</span>
@@ -486,10 +486,10 @@ transform ─▶ audit ─▶ <span class="k">gate()</span>
 </section>
 
 <!-- 6 · VÒNG ĐỜI DỮ LIỆU -->
-<section class="slide" data-section="02 · Luồng dữ liệu &amp; cập nhật" data-title="Vòng đời dữ liệu 4 tầng và bước ingest">
+<section class="slide" data-section="02 · Luồng dữ liệu &amp; cập nhật" data-title="4 schema trong PostgreSQL và bước ingest">
   <div class="head-row"><span class="kicker p2">02 · Luồng dữ liệu &amp; cập nhật</span><span class="badge">src/fsmon/ingest.py · config/pipeline.yaml</span></div>
-  <h2>Dữ liệu đi qua 4 tầng, chuẩn hóa một lần bằng DuckDB</h2>
-  <p class="lead"><code>fsmon ingest</code> chỉ chạy khi có nguồn mới: bỏ thông tin thẻ nhạy cảm và chuyển CSV sang Parquet nén Zstd, nhờ đó mỗi lần transform chỉ mất vài giây.</p>
+  <h2>Dữ liệu đi qua 4 schema trong PostgreSQL</h2>
+  <p class="lead"><code>fsmon ingest</code> chỉ chạy khi có nguồn mới: nạp CSV vào schema <code>raw</code> bằng lệnh <code>COPY</code>, bỏ thông tin thẻ nhạy cảm và tạo index theo thời gian để mỗi lần transform chỉ đọc 90 ngày gần nhất.</p>
   <div class="body">
   <svg viewBox="0 0 1160 150" width="1160" height="150" role="img" aria-label="4 tầng dữ liệu: dataset, raw, staging, published hoặc quarantine">
     <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0f766e"/></marker></defs>
@@ -504,30 +504,30 @@ transform ─▶ audit ─▶ <span class="k">gate()</span>
     <text x="231" y="64" text-anchor="middle" font-size="12" font-weight="650" fill="#0f766e">ingest</text>
 
     <rect x="256" y="10" width="215" height="128" rx="10" fill="#e6f6f4" stroke="#14b8a6"/>
-    <text x="363" y="36" text-anchor="middle" font-size="14" font-weight="700">2 · data/raw/ (Parquet)</text>
-    <text x="363" y="60" text-anchor="middle" fill="#434b56">165 MB Zstd</text>
-    <text x="363" y="80" text-anchor="middle" fill="#434b56">sắp theo event_ts</text>
+    <text x="363" y="36" text-anchor="middle" font-size="14" font-weight="700">2 · schema raw</text>
+    <text x="363" y="60" text-anchor="middle" fill="#434b56">~1,8 GB · index event_ts</text>
+    <text x="363" y="80" text-anchor="middle" fill="#434b56">nạp bằng COPY</text>
     <text x="363" y="100" text-anchor="middle" fill="#434b56">bỏ số thẻ và CVV</text>
-    <text x="363" y="122" text-anchor="middle" font-size="12" fill="#0f766e">~10 giây cho 13,3 triệu dòng</text>
+    <text x="363" y="122" text-anchor="middle" font-size="12" fill="#0f766e">~2 phút cho 13,3 triệu dòng</text>
     <line x1="471" y1="74" x2="513" y2="74" stroke="#0f766e" stroke-width="2" marker-end="url(#ar2)"/>
     <text x="492" y="64" text-anchor="middle" font-size="12" font-weight="650" fill="#0f766e">SQL</text>
 
     <rect x="517" y="10" width="245" height="128" rx="10" fill="#eaf0ff" stroke="#3b82f6"/>
-    <text x="639" y="36" text-anchor="middle" font-size="14" font-weight="700">3 · staging/snapshot_ts=T</text>
-    <text x="639" y="60" text-anchor="middle" fill="#434b56">4 file &lt;view&gt;.parquet · 1.206 dòng</text>
-    <text x="639" y="80" text-anchor="middle" fill="#434b56">manifest.json: run_id, timings,</text>
+    <text x="639" y="36" text-anchor="middle" font-size="14" font-weight="700">3 · schema staging</text>
+    <text x="639" y="60" text-anchor="middle" fill="#434b56">4 bảng sYYYYMMDD_&lt;view&gt; · 1.206 dòng</text>
+    <text x="639" y="80" text-anchor="middle" fill="#434b56">snapshot_manifests: run_id, timings,</text>
     <text x="639" y="100" text-anchor="middle" fill="#434b56">source_max_event_ts, gate</text>
     <text x="639" y="122" text-anchor="middle" font-size="12" fill="#1d4ed8">vùng chờ kiểm tra trước cổng</text>
 
     <line x1="762" y1="46" x2="812" y2="46" stroke="#0a9f24" stroke-width="2" marker-end="url(#ar2)"/>
     <text x="787" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="#046816">pass/warn</text>
     <rect x="816" y="8" width="344" height="64" rx="10" fill="#e4f7e8" stroke="#0a9f24"/>
-    <text x="988" y="34" text-anchor="middle" font-size="14" font-weight="700">4a · published/ → online store</text>
-    <text x="988" y="54" text-anchor="middle" fill="#046816">nơi duy nhất Feast đọc (Parquet + SQLite)</text>
+    <text x="988" y="34" text-anchor="middle" font-size="14" font-weight="700">4a · schema published → online store</text>
+    <text x="988" y="54" text-anchor="middle" fill="#046816">nơi duy nhất Feast đọc (offline store PostgreSQL)</text>
     <line x1="762" y1="108" x2="812" y2="108" stroke="#dc2626" stroke-width="2" marker-end="url(#ar2)"/>
     <text x="787" y="98" text-anchor="middle" font-size="12" font-weight="700" fill="#a31d21">fail</text>
     <rect x="816" y="80" width="344" height="60" rx="10" fill="#fde8e8" stroke="#dc2626"/>
-    <text x="988" y="105" text-anchor="middle" font-size="14" font-weight="700" fill="#a31d21">4b · quarantine/snapshot_ts=T</text>
+    <text x="988" y="105" text-anchor="middle" font-size="14" font-weight="700" fill="#a31d21">4b · schema quarantine</text>
     <text x="988" y="125" text-anchor="middle" fill="#434b56">giữ nguyên hiện trường để điều tra hoặc duyệt tay</text>
     </g>
   </svg>
@@ -535,7 +535,7 @@ transform ─▶ audit ─▶ <span class="k">gate()</span>
     <div class="card">
       <h3>Chuẩn hóa khi ingest</h3>
       <ul>
-        <li>Bỏ ký tự <code>$</code> và <code>,</code> trong cột tiền, ép về <code>DOUBLE</code>.</li>
+        <li>COPY CSV vào bảng tạm toàn cột chữ, rồi ép kiểu: bỏ <code>$</code> và <code>,</code> trong cột tiền.</li>
         <li>Đọc ngày mở thẻ và ngày hết hạn dạng <code>MM/YYYY</code> thành timestamp.</li>
         <li>Đổi cờ <code>has_chip</code>, <code>card_on_dark_web</code> sang boolean.</li>
       </ul>
@@ -543,15 +543,15 @@ transform ─▶ audit ─▶ <span class="k">gate()</span>
     <div class="card">
       <h3>Bảo mật và nhãn</h3>
       <ul>
-        <li>Số thẻ và CVV bị <strong>bỏ ngay khi ingest</strong>, không bao giờ vào <code>raw/</code>.</li>
+        <li>Số thẻ và CVV bị <strong>bỏ ngay khi ingest</strong>, không bao giờ vào schema <code>raw</code>.</li>
         <li>Nhãn <code>train_fraud_labels.json</code> chỉ nạp khi có cờ <code>--labels</code>, dành cho mô hình hạ nguồn.</li>
       </ul>
     </div>
     <div class="card">
-      <h3>Vai trò của <code>manifest.json</code></h3>
+      <h3>Bảng <code>snapshot_manifests</code></h3>
       <ul>
         <li>Lưu <code>run_id</code>, <code>source_max_event_ts</code> (đo độ tươi), thời gian từng bước, lỗi đã tiêm và quyết định cổng.</li>
-        <li>Ghi nguyên tử: viết file <code>.tmp</code> rồi thay thế.</li>
+        <li>Cột <code>area</code> cho biết snapshot đang ở staging hay quarantine.</li>
       </ul>
     </div>
   </div>
@@ -562,17 +562,17 @@ transform ─▶ audit ─▶ <span class="k">gate()</span>
 <section class="slide" data-section="02 · Luồng dữ liệu &amp; cập nhật" data-title="Ghi idempotent vào offline store">
   <div class="head-row"><span class="kicker p2">02 · Luồng dữ liệu &amp; cập nhật</span><span class="badge">src/fsmon/publish.py</span></div>
   <h2>Ghi idempotent và nguyên tử vào offline store</h2>
-  <p class="lead">Chạy lại <code>fsmon publish</code> cho cùng một mốc (retry hoặc backfill) không bao giờ sinh dòng trùng, và tiến trình đọc không bao giờ thấy file ghi dở.</p>
+  <p class="lead">Chạy lại <code>fsmon publish</code> cho cùng một mốc (retry hoặc backfill) không bao giờ sinh dòng trùng, và Feast không bao giờ thấy dữ liệu ghi dở.</p>
   <div class="body grid g2">
     <div class="stack">
       <div class="card teal">
         <h3>Các bước của <code>merge_into_published()</code></h3>
         <ol>
-          <li>Đọc snapshot mới trong <code>staging/snapshot_ts=T/&lt;view&gt;.parquet</code>.</li>
-          <li>Nếu <code>published/&lt;view&gt;.parquet</code> đã có: bỏ mọi dòng có <code>event_timestamp = T</code>.</li>
-          <li>Ghép phần còn lại với snapshot mới (<code>UNION ALL BY NAME</code>), sắp theo thời gian rồi đến <code>client_id</code>.</li>
-          <li>Ghi ra file tạm <code>&lt;view&gt;.parquet.tmp</code>, nén Zstd.</li>
-          <li>Thay file cũ bằng <code>os.replace()</code>, một thao tác nguyên tử của hệ điều hành.</li>
+          <li>Tạo bảng <code>published.&lt;view&gt;</code> theo hợp đồng nếu chưa có (kèm index theo thời gian).</li>
+          <li>Mở <strong>một transaction</strong>.</li>
+          <li>Xóa mọi dòng có <code>event_timestamp = T</code> (nếu mốc này đã publish trước đó).</li>
+          <li>Chèn snapshot mới từ bảng staging, chỉ lấy các cột trong hợp đồng.</li>
+          <li>Commit: hoặc cả hai bước cùng có hiệu lực, hoặc không có gì thay đổi.</li>
         </ol>
       </div>
       <div class="card good">
@@ -582,22 +582,18 @@ transform ─▶ audit ─▶ <span class="k">gate()</span>
     </div>
     <div class="term"><span class="c"># src/fsmon/publish.py (rút gọn)</span>
 <span class="k">for</span> view <span class="k">in</span> settings.views:
-    src = source_dir / f<span class="s">"{view}.parquet"</span>
-    dst = published_dir / f<span class="s">"{view}.parquet"</span>
-    tmp = dst.with_suffix(<span class="s">".parquet.tmp"</span>)
+    create_published_table(settings, conn, view)
+    published = settings.published_table(view)
+    source = settings.staging_table(view, snapshot_ts)
 
-    new = f<span class="s">"SELECT * FROM read_parquet({src})"</span>
-    <span class="k">if</span> dst.exists():
-        old = (f<span class="s">"SELECT * FROM read_parquet({dst}) "</span>
-               f<span class="s">"WHERE event_timestamp &lt;&gt; {T}"</span>)
-        query = f<span class="s">"{old} UNION ALL BY NAME {new}"</span>
-    <span class="k">else</span>:
-        query = new
+    <span class="k">with</span> conn.transaction():   <span class="c"># tất cả hoặc không gì cả</span>
+        execute(conn,
+            f<span class="s">"DELETE FROM {published} "</span>
+            f<span class="s">"WHERE event_timestamp = {T}"</span>)
+        execute(conn,
+            f<span class="s">"INSERT INTO {published} ({columns}) "</span>
+            f<span class="s">"SELECT {columns} FROM {source}"</span>)</div>
 
-    con.execute(
-        f<span class="s">"COPY ({query} ORDER BY event_timestamp, client_id) "</span>
-        f<span class="s">"TO {tmp} (FORMAT parquet, COMPRESSION zstd)"</span>)
-    os.replace(tmp, dst)   <span class="c"># thay thế nguyên tử</span></div>
   </div>
 </section>
 
@@ -686,10 +682,10 @@ transform ─▶ audit ─▶ <span class="k">gate()</span>
 </section>
 
 <!-- 10 · NGUYÊN LÝ POINT-IN-TIME -->
-<section class="slide" data-section="03 · Feature engineering" data-title="Point-in-time và DuckDB SQL">
+<section class="slide" data-section="03 · Feature engineering" data-title="Point-in-time bằng SQL trong PostgreSQL">
   <div class="head-row"><span class="kicker p3">03 · Feature engineering</span><span class="badge">src/fsmon/transform.py · tests/test_pipeline.py</span></div>
-  <h2>Feature engineering point-in-time bằng DuckDB SQL</h2>
-  <p class="lead">Toàn bộ feature viết bằng SQL, đọc thẳng Parquet theo cột. Mọi phép biến đổi giữ 3 bất biến: không rò rỉ dữ liệu tương lai, tất định, và giới hạn bộ nhớ.</p>
+  <h2>Feature engineering point-in-time bằng SQL</h2>
+  <p class="lead">Toàn bộ feature viết bằng SQL và chạy ngay trong PostgreSQL. Mọi phép biến đổi giữ 3 bất biến: không rò rỉ dữ liệu tương lai, tất định, và chỉ đọc đúng khoảng thời gian cần.</p>
   <div class="body grid g2">
     <div class="stack">
       <div class="card purple">
@@ -717,26 +713,27 @@ transform ─▶ audit ─▶ <span class="k">gate()</span>
         <ul>
           <li><strong>Không rò rỉ:</strong> test chèn giao dịch 1 triệu đô tại và sau <code>T</code>; feature 7d không đổi.</li>
           <li><strong>Hòa tất định:</strong> <code>top_mcc_30d</code> chọn mã MCC nhỏ nhất khi bằng số lần.</li>
-          <li><strong>Bộ nhớ:</strong> không nạp 13,3 triệu dòng vào pandas; DuckDB giới hạn 6 GB, mỗi snapshot 0,3–1,3 giây.</li>
+          <li><strong>Chỉ đọc 90 ngày:</strong> index trên <code>event_ts</code> giúp mỗi snapshot chỉ quét khoảng 350.000 trong 13,3 triệu giao dịch.</li>
         </ul>
       </div>
     </div>
     <div class="term"><span class="c">-- src/fsmon/transform.py (rút gọn)</span>
 <span class="k">WITH</span> tx <span class="k">AS</span> (
-  <span class="k">SELECT</span> * <span class="k">FROM</span> read_parquet(<span class="s">'data/raw/transactions.parquet'</span>)
-  <span class="k">WHERE</span> event_ts &gt;= T - INTERVAL 90 DAY
+  <span class="k">SELECT</span> * <span class="k">FROM</span> raw.transactions
+  <span class="k">WHERE</span> event_ts &gt;= T - INTERVAL <span class="s">'90 days'</span>
     <span class="k">AND</span> event_ts &lt;  T            <span class="c">-- không dùng tương lai</span>
 ),
 pop <span class="k">AS</span> (<span class="k">SELECT DISTINCT</span> client_id <span class="k">FROM</span> tx),
 c <span class="k">AS</span> (
   <span class="k">SELECT</span> client_id, count(*) <span class="k">AS</span> card_cnt
-  <span class="k">FROM</span> read_parquet(<span class="s">'data/raw/cards.parquet'</span>)
+  <span class="k">FROM</span> raw.cards
   <span class="k">WHERE</span> acct_open_ts &lt; T  <span class="c">-- thẻ mở trước T</span>
   <span class="k">GROUP BY</span> client_id
 ),
 top_mcc <span class="k">AS</span> (  <span class="c">-- hòa: lấy MCC nhỏ nhất</span>
-  <span class="k">SELECT</span> client_id, arg_max(mcc, n * 100000 - mcc) <span class="k">AS</span> top_mcc
-  <span class="k">FROM</span> mcc_cnt <span class="k">GROUP BY</span> client_id
+  <span class="k">SELECT DISTINCT ON</span> (client_id) client_id, mcc
+  <span class="k">FROM</span> mcc_count
+  <span class="k">ORDER BY</span> client_id, n <span class="k">DESC</span>, mcc <span class="k">ASC</span>
 )
 … <span class="k">ORDER BY</span> client_id</div>
   </div>
@@ -822,14 +819,14 @@ top_mcc <span class="k">AS</span> (  <span class="c">-- hòa: lấy MCC nhỏ nh
 <section class="slide" data-section="03 · Feature engineering" data-title="Entity, TTL, feature service và hợp đồng schema">
   <div class="head-row"><span class="kicker p3">03 · Feature engineering</span><span class="badge">feature_repo/ · config/checks.yaml</span></div>
   <h2>Feast serving, feature service và hợp đồng schema</h2>
-  <p class="lead">Lớp lưu trữ (Parquet offline, SQLite online) tách khỏi lớp tiêu thụ theo từng mô hình (feature service). Schema được khóa bằng test chạy trong CI.</p>
+  <p class="lead">Lớp lưu trữ (PostgreSQL offline, SQLite online) tách khỏi lớp tiêu thụ theo từng mô hình (feature service). Schema được khóa bằng test chạy trong CI.</p>
   <div class="body">
     <div class="grid g3">
       <div class="card">
         <h3>Entity và store</h3>
         <ul>
           <li><strong>Entity</strong> <code>customer</code>, khóa <code>client_id</code> (int64).</li>
-          <li><strong>Offline:</strong> <code>file</code>, đọc <code>published/*.parquet</code>.</li>
+          <li><strong>Offline:</strong> <code>postgres</code>, đọc bảng <code>published.&lt;view&gt;</code>.</li>
           <li><strong>Online:</strong> SQLite <code>online_store.db</code>, p95 ≈ 1,4 ms.</li>
           <li><strong>Registry:</strong> <code>registry.db</code>, kiểm tra thay đổi bằng <code>feast plan</code>.</li>
         </ul>
@@ -1071,7 +1068,7 @@ customer_rfm_90d:
         <ul>
           <li><code>materialize</code> cửa sổ ±1 phút thay cho <code>materialize-incremental</code>, vì dữ liệu ở 2019.</li>
           <li>Khôi phục online bằng <code>DELETE</code> trong bảng thay vì xóa file (Windows khóa file).</li>
-          <li>Offline store <code>file</code> thay cho <code>duckdb</code>, để không phải thêm <code>ibis</code>.</li>
+          <li>Dữ liệu gốc và feature lưu trong PostgreSQL (offline store <code>postgres</code>) thay cho Parquet.</li>
         </ul>
       </div>
     </div>
@@ -1081,13 +1078,13 @@ customer_rfm_90d:
         <ul>
           <li><strong>Lập lịch:</strong> Airflow 3, hai môi trường tách riêng, 30/30 backfill, 5/5 chu kỳ hằng ngày.</li>
           <li><strong>Luồng dữ liệu:</strong> write–audit–publish nguyên tử, idempotent, có verify và khôi phục.</li>
-          <li><strong>Feature engineering:</strong> 4 view, 33 feature point-in-time bằng DuckDB SQL.</li>
+          <li><strong>Feature engineering:</strong> 4 view, 33 feature point-in-time bằng SQL trong PostgreSQL.</li>
           <li><strong>Giám sát:</strong> 14 metric, cổng 3 tầng, baseline sạch, 3 dashboard, cảnh báo end-to-end.</li>
         </ul>
       </div>
       <div class="term"><span class="c"># chạy lại toàn bộ từ máy sạch</span>
 uv sync &amp;&amp; make up      <span class="c"># PostgreSQL + Grafana + fsmon-web</span>
-make ingest             <span class="c"># CSV → data/raw/*.parquet</span>
+make ingest             <span class="c"># CSV → schema raw (PostgreSQL)</span>
 make backfill           <span class="c"># 30 snapshot tháng 9/2019</span>
 make airflow            <span class="c"># Airflow @daily, localhost:8080</span>
 make demo               <span class="c"># kịch bản tiêm lỗi</span></div>

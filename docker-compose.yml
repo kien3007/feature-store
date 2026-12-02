@@ -1,4 +1,4 @@
-# Hạ tầng local: PostgreSQL (metrics + metadata Airflow), Grafana, server báo cáo/cảnh báo.
+# Hạ tầng local: PostgreSQL (dữ liệu gốc, feature, metrics, metadata Airflow), Grafana, server báo cáo/cảnh báo.
 # Airflow nằm trong profile "airflow":  docker compose --profile airflow up -d
 name: fsmon
 
@@ -20,7 +20,8 @@ x-airflow-env: &airflow-env
   FSMON_ROOT: /opt/project
   FSMON_PYTHON: /opt/fsmon-venv/bin/python
   FSMON_DB_DSN: postgresql+psycopg://fsmon:fsmon@postgres:5432/fsmon
-  FSMON_DUCKDB_MEMORY_LIMIT: 4GB
+  # Dữ liệu gốc và feature (schema raw, staging, published, quarantine)
+  FSMON_DATA_DSN: postgresql://fsmon:fsmon@postgres:5432/fsmon
   PYTHONPATH: /opt/project/src
   TZ: UTC
 

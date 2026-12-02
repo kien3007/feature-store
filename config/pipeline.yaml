@@ -1,19 +1,24 @@
 # Cấu hình pipeline. Mọi đường dẫn tương đối tính từ gốc repo.
-# Biến môi trường ghi đè: FSMON_DB_DSN, FSMON_ROOT, FSMON_DUCKDB_MEMORY_LIMIT.
+# Biến môi trường ghi đè: FSMON_ROOT, FSMON_DATA_DSN, FSMON_DB_DSN, FSMON_SCHEMA_PREFIX.
 
 paths:
   source_dir: dataset            # file gốc tải về (CSV/JSON), không sửa
-  raw: data/raw                  # Parquet chuẩn hóa từ source_dir (fsmon ingest)
-  staging: data/staging          # snapshot_ts=YYYY-MM-DD/<view>.parquet
-  published: data/published      # <view>.parquet, batch source của Feast
-  quarantine: data/quarantine    # snapshot bị chặn
   reports: data/reports          # báo cáo Evidently HTML
   alerts_log: data/alerts.log
-  feature_repo: feature_repo
+  feature_repo: feature_repo     # định nghĩa Feast; online store (SQLite) và registry nằm trong data/
+
+# Dữ liệu (gốc và feature) nằm trong PostgreSQL, chia thành 4 schema:
+#   raw        : dữ liệu gốc đã chuẩn hóa (transactions, users, cards, mcc_codes)
+#   staging    : snapshot vừa tính, chờ kiểm tra; mỗi snapshot của mỗi view là một bảng
+#                tên s<YYYYMMDD>_<view>, kèm bảng snapshot_manifests
+#   published  : snapshot đã qua cổng; mỗi view một bảng, là nguồn dữ liệu của Feast
+#   quarantine : snapshot bị chặn, giữ nguyên để điều tra
+data_db:
+  dsn: postgresql://fsmon:fsmon@localhost:5432/fsmon
+  schema_prefix: ""              # test đặt tiền tố riêng để không đụng dữ liệu thật
 
 schedule:
-  cadence: daily
-  period_hours: 24
+  period_hours: 24             # chu kỳ chạy (hằng ngày); dùng để tính ngưỡng độ tươi
 
 # Dataset kết thúc 2019-10-31. Đồng hồ phát lại ánh xạ logical date của Airflow
 # sang thời gian của dữ liệu: snapshot_ts = data_anchor + (logical_date - wall_anchor).
@@ -29,10 +34,7 @@ population:
   # Một khách hàng có mặt trong snapshot nếu có giao dịch trong cửa sổ này trước snapshot_ts.
   active_window_days: 90
 
-duckdb:
-  memory_limit: 6GB
-  threads: 4
-
+# Kho metrics (bảng snapshot_runs, snapshot_metrics) cho Grafana; dạng URL của SQLAlchemy.
 metrics_db:
   dsn: postgresql+psycopg://fsmon:fsmon@localhost:5432/fsmon
 

@@ -1,6 +1,6 @@
 # Lệnh chính. Chạy được trong Git Bash trên Windows hoặc shell Linux/WSL.
 #   make up               PostgreSQL + Grafana + fsmon-web, tạo bảng metrics
-#   make ingest           CSV/JSON trong dataset/ -> data/raw/*.parquet
+#   make ingest           CSV/JSON trong dataset/ -> schema raw trong PostgreSQL
 #   make snapshot         trọn chuỗi cho snapshot của hôm nay (đồng hồ phát lại) hoặc SNAPSHOT=YYYY-MM-DD
 #   make backfill         30 snapshot 2019-09-01..2019-09-30 (không cần Airflow)
 #   make airflow          Airflow 3 trong Docker; make airflow-backfill cho backfill qua Airflow
@@ -121,16 +121,21 @@ fmt:
 	$(UV) run ruff format src tests scripts grafana web
 	$(UV) run ruff check --fix src tests scripts dags grafana feature_repo web
 
+# feature_store.yaml đọc thông tin kết nối PostgreSQL từ biến môi trường
+FEAST_ENV := FSMON_PG_HOST=localhost FSMON_PG_PORT=5432 FSMON_PG_DB=fsmon FSMON_PG_USER=fsmon \
+	FSMON_PG_PASSWORD=fsmon FSMON_PUBLISHED_SCHEMA=published
+
 plan:
-	mkdir -p data && $(UV) run feast -c feature_repo plan --skip-source-validation
+	mkdir -p data && $(FEAST_ENV) $(UV) run feast -c feature_repo plan --skip-source-validation
 
 apply:
-	$(UV) run feast -c feature_repo apply
+	$(FEAST_ENV) $(UV) run feast -c feature_repo apply
 
 dashboards:
 	$(UV) run python grafana/build_dashboards.py
 
-# Xóa toàn bộ trạng thái pipeline (giữ data/raw). Kho metrics trong PostgreSQL không bị xóa.
+# Xóa toàn bộ feature (schema staging, published, quarantine), online store, registry và báo cáo.
+# Giữ dữ liệu gốc (schema raw) và kho metrics.
 clean-state:
-	rm -rf data/staging data/published data/quarantine data/reports data/registry.db data/online_store.db \
-		data/.feast_applied.sha256 data/alerts.log
+	$(FSMON) reset-data --yes
+	rm -rf data/reports data/alerts.log

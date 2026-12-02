@@ -1,7 +1,5 @@
 """Tích hợp Feast: online store luôn giữ snapshot tốt gần nhất."""
 
-from __future__ import annotations
-
 from datetime import timedelta
 
 import pytest
@@ -21,18 +19,16 @@ def _online_txn_cnt(settings, client_id=1):
 
 
 def _published_txn_cnt(settings, ts, client_id=1):
-    import duckdb
+    from fsmon.db import connect, query_value, timestamptz_sql
 
-    from fsmon.db import sql_path
-
-    return (
-        duckdb.connect()
-        .execute(
-            f"SELECT txn_cnt_90d FROM read_parquet({sql_path(settings.published_dir / 'customer_rfm_90d.parquet')}) "
-            f"WHERE client_id = {client_id} AND event_timestamp = TIMESTAMPTZ '{ts:%Y-%m-%d} 00:00:00+00'"
-        )
-        .fetchone()[0]
+    conn = connect(settings)
+    value = query_value(
+        conn,
+        f"SELECT txn_cnt_90d FROM {settings.published_table('customer_rfm_90d')} "
+        f"WHERE client_id = {client_id} AND event_timestamp = {timestamptz_sql(ts)}",
     )
+    conn.close()
+    return value
 
 
 def test_failed_snapshot_keeps_last_good_online_and_approve(env):
@@ -46,7 +42,9 @@ def test_failed_snapshot_keeps_last_good_online_and_approve(env):
 
     bad = run_snapshot(settings, store, bad_ts, trigger="test", fault="duplicate_keys")
     assert bad["status"] == "quarantined" and bad["health"] == "fail"
-    assert (settings.quarantine_snapshot_dir(bad_ts) / "manifest.json").exists()
+    from fsmon.transform import manifest_area
+
+    assert manifest_area(settings, bad_ts) == "quarantine"
     assert store.serving_snapshot() == good["snapshot_ts"]
     assert _online_txn_cnt(settings) == online_before  # online không đổi
 
