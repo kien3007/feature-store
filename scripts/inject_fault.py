@@ -17,7 +17,7 @@ import logging
 import sys
 from datetime import timedelta
 
-from fsmon.cli import _quiet_libraries
+from fsmon.cli import hide_library_warnings
 from fsmon.config import load_settings, parse_snapshot_ts
 from fsmon.faults import FAULTS, inject
 from fsmon.runner import run_snapshot
@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only-inject", action="store_true")
     a = ap.parse_args(argv)
 
-    _quiet_libraries()
+    hide_library_warnings()
     for s in (sys.stdout, sys.stderr):
         s.reconfigure(encoding="utf-8")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")

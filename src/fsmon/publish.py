@@ -1,201 +1,286 @@
-"""staging -> published, feast apply khi định nghĩa đổi, materialize vào online store.
-
-Publish xóa các hàng cùng snapshot_ts trong published/<view>.parquet rồi chèn snapshot
-mới, ghi ra file tạm rồi thay thế nguyên tử, nên chạy lại không sinh bản trùng.
 """
+Bước PUBLISH: đưa snapshot đã qua cổng vào Feast.
 
-from __future__ import annotations
+Các việc trong file này:
+  1. merge_into_published() : chép snapshot từ staging/ sang published/<view>.parquet
+  2. ensure_applied()       : chạy `feast apply` nếu định nghĩa feature thay đổi
+  3. materialize()          : đẩy snapshot vào online store (SQLite) của Feast
+  4. restore_online()       : khi có sự cố, dựng lại online store từ snapshot tốt gần nhất
+
+Feast chỉ đọc dữ liệu trong published/, nên snapshot chưa qua cổng
+không bao giờ lọt được vào training hay serving.
+"""
 
 import hashlib
 import logging
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from fsmon.config import Settings
 from fsmon.db import connect, sql_path
-from fsmon.store import MetricsStore, as_utc, utcnow
+from fsmon.store import as_utc, utcnow
 
 log = logging.getLogger(__name__)
 
-APPLY_STAMP = ".feast_applied.sha256"
+# File ghi "dấu vân tay" của feature_repo/ ở lần feast apply gần nhất
+APPLY_STAMP_FILE = ".feast_applied.sha256"
 
 
-def _ts_lit(ts: datetime) -> str:
+def timestamptz_sql(ts: datetime) -> str:
+    """Viết snapshot_ts thành hằng số thời gian có múi giờ trong SQL."""
     return f"TIMESTAMPTZ '{ts:%Y-%m-%d %H:%M:%S}+00'"
 
 
-def merge_into_published(settings: Settings, snapshot_ts: datetime, source_dir: Path) -> dict[str, int]:
+# ============================================================================
+# 1. Ghi vào published/
+# ============================================================================
+
+
+def merge_into_published(settings, snapshot_ts: datetime, source_dir: Path) -> dict:
+    """
+    Ghép snapshot mới vào published/<view>.parquet, cho từng view.
+
+    Cách làm để chạy lại nhiều lần vẫn không sinh dòng trùng (idempotent):
+      - lấy dữ liệu cũ, BỎ các dòng có cùng snapshot_ts (nếu trước đó đã publish mốc này)
+      - nối thêm dữ liệu mới
+      - ghi ra file tạm rồi mới thay file thật (không bao giờ để lộ file ghi dở)
+
+    Trả về {tên view: số dòng của snapshot này trong published/}.
+    """
     settings.published_dir.mkdir(parents=True, exist_ok=True)
     con = connect(settings)
-    counts: dict[str, int] = {}
+    ts = timestamptz_sql(snapshot_ts)
+    rows_per_view = {}
+
     for view in settings.views:
-        src = source_dir / f"{view}.parquet"
-        dst = settings.published_dir / f"{view}.parquet"
-        tmp = dst.with_suffix(".parquet.tmp")
-        new = f"SELECT * FROM read_parquet({sql_path(src)}, hive_partitioning=false)"
-        if dst.exists():
-            old = (
-                f"SELECT * FROM read_parquet({sql_path(dst)}, hive_partitioning=false) "
-                f"WHERE event_timestamp <> {_ts_lit(snapshot_ts)}"
+        new_file = source_dir / f"{view}.parquet"
+        published_file = settings.published_dir / f"{view}.parquet"
+        temp_file = published_file.with_suffix(".parquet.tmp")
+
+        new_data = f"SELECT * FROM read_parquet({sql_path(new_file)}, hive_partitioning=false)"
+        if published_file.exists():
+            old_data = (
+                f"SELECT * FROM read_parquet({sql_path(published_file)}, hive_partitioning=false) "
+                f"WHERE event_timestamp <> {ts}"
             )
-            query = f"{old} UNION ALL BY NAME {new}"
+            # UNION ALL BY NAME: nối 2 bảng theo tên cột (không phụ thuộc thứ tự cột)
+            all_data = f"{old_data} UNION ALL BY NAME {new_data}"
         else:
-            query = new
+            all_data = new_data
+
         con.execute(
-            f"COPY ({query} ORDER BY event_timestamp, client_id) TO {sql_path(tmp)} (FORMAT parquet, COMPRESSION zstd)"
+            f"COPY ({all_data} ORDER BY event_timestamp, client_id) "
+            f"TO {sql_path(temp_file)} (FORMAT parquet, COMPRESSION zstd)"
         )
-        os.replace(tmp, dst)
-        counts[view] = con.execute(
-            f"SELECT count(*) FROM read_parquet({sql_path(dst)}, hive_partitioning=false) "
-            f"WHERE event_timestamp = {_ts_lit(snapshot_ts)}"
+        os.replace(temp_file, published_file)  # thay file: thao tác nguyên tử của hệ điều hành
+
+        rows_per_view[view] = con.execute(
+            f"SELECT count(*) FROM read_parquet({sql_path(published_file)}, hive_partitioning=false) "
+            f"WHERE event_timestamp = {ts}"
         ).fetchone()[0]
+
     con.close()
-    return counts
+    return rows_per_view
 
 
-def remove_from_published(settings: Settings, snapshot_ts: datetime) -> None:
+def remove_from_published(settings, snapshot_ts: datetime) -> None:
+    """Gỡ mọi dòng của một snapshot khỏi published/ (dùng khi snapshot lỗi sau khi đã publish)."""
     con = connect(settings)
+    ts = timestamptz_sql(snapshot_ts)
     for view in settings.views:
-        dst = settings.published_dir / f"{view}.parquet"
-        if not dst.exists():
+        published_file = settings.published_dir / f"{view}.parquet"
+        if not published_file.exists():
             continue
-        tmp = dst.with_suffix(".parquet.tmp")
+        temp_file = published_file.with_suffix(".parquet.tmp")
         con.execute(
-            f"COPY (SELECT * FROM read_parquet({sql_path(dst)}, hive_partitioning=false) "
-            f"WHERE event_timestamp <> {_ts_lit(snapshot_ts)} ORDER BY event_timestamp, client_id) "
-            f"TO {sql_path(tmp)} (FORMAT parquet, COMPRESSION zstd)"
+            f"COPY (SELECT * FROM read_parquet({sql_path(published_file)}, hive_partitioning=false) "
+            f"WHERE event_timestamp <> {ts} ORDER BY event_timestamp, client_id) "
+            f"TO {sql_path(temp_file)} (FORMAT parquet, COMPRESSION zstd)"
         )
-        os.replace(tmp, dst)
+        os.replace(temp_file, published_file)
     con.close()
 
 
-# ---------------- Feast ----------------
+# ============================================================================
+# 2. feast apply
+# ============================================================================
 
 
-def _repo_hash(settings: Settings) -> str:
-    h = hashlib.sha256()
-    for p in sorted(settings.feature_repo.glob("*.py")) + [settings.feature_repo / "feature_store.yaml"]:
-        h.update(p.name.encode())
-        h.update(p.read_bytes().replace(b"\r\n", b"\n"))
-    return h.hexdigest()
+def feature_repo_fingerprint(settings) -> str:
+    """
+    "Dấu vân tay" SHA-256 của các file định nghĩa Feast (feature_repo/*.py và feature_store.yaml).
+    Chỉ cần một file đổi là dấu vân tay đổi.
+    """
+    files = sorted(settings.feature_repo.glob("*.py"))
+    files.append(settings.feature_repo / "feature_store.yaml")
+
+    hasher = hashlib.sha256()
+    for file in files:
+        hasher.update(file.name.encode())
+        content = file.read_bytes().replace(b"\r\n", b"\n")  # bỏ khác biệt xuống dòng Windows/Linux
+        hasher.update(content)
+    return hasher.hexdigest()
 
 
-def _feast_cmd() -> list[str]:
-    exe_dir = Path(sys.executable).parent
+def find_feast_command() -> list:
+    """Tìm lệnh `feast` nằm cùng môi trường Python đang chạy."""
+    python_dir = Path(sys.executable).parent
     for name in ("feast", "feast.exe"):
-        cand = exe_dir / name
-        if cand.exists():
-            return [str(cand)]
+        candidate = python_dir / name
+        if candidate.exists():
+            return [str(candidate)]
     found = shutil.which("feast")
     if found:
         return [found]
     return [sys.executable, "-c", "from feast.cli.cli import cli; cli()"]
 
 
-def feast(settings: Settings, *args: str) -> str:
-    cmd = _feast_cmd() + ["-c", str(settings.feature_repo), *args]
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "FEAST_USAGE": "False"}
-    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-    if res.returncode != 0:
-        raise RuntimeError(f"feast {' '.join(args)} lỗi:\n{res.stdout}\n{res.stderr}")
-    return res.stdout
+def feast(settings, *args) -> str:
+    """Chạy một lệnh feast, ví dụ feast(settings, "apply"). Lỗi thì ném RuntimeError."""
+    command = find_feast_command() + ["-c", str(settings.feature_repo)] + list(args)
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["FEAST_USAGE"] = "False"  # tắt gửi thống kê sử dụng
+    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+    if result.returncode != 0:
+        raise RuntimeError(f"feast {' '.join(args)} lỗi:\n{result.stdout}\n{result.stderr}")
+    return result.stdout
 
 
-def ensure_applied(settings: Settings, force: bool = False) -> bool:
-    """feast apply nếu định nghĩa trong feature_repo/ đổi so với lần apply trước."""
-    stamp = settings.root / "data" / APPLY_STAMP
-    registry = settings.root / "data" / "registry.db"
-    digest = _repo_hash(settings)
-    if not force and registry.exists() and stamp.exists() and stamp.read_text().strip() == digest:
+def ensure_applied(settings, force: bool = False) -> bool:
+    """
+    Chạy `feast apply` nếu cần. Trả về True nếu đã chạy.
+
+    Chạy apply mỗi ngày là tốn thời gian, nên chỉ chạy khi:
+      - chưa có registry.db (lần đầu), hoặc
+      - dấu vân tay của feature_repo/ khác lần apply trước, hoặc
+      - force=True
+    """
+    stamp_file = settings.root / "data" / APPLY_STAMP_FILE
+    registry_file = settings.root / "data" / "registry.db"
+    fingerprint = feature_repo_fingerprint(settings)
+
+    already_applied = registry_file.exists() and stamp_file.exists() and stamp_file.read_text().strip() == fingerprint
+    if already_applied and not force:
         return False
-    # Feast cần batch source tồn tại để suy schema lúc apply.
-    missing = [v for v in settings.views if not (settings.published_dir / f"{v}.parquet").exists()]
-    if missing:
-        raise RuntimeError(f"chưa có published/ cho {missing}; publish ít nhất một snapshot trước khi apply")
+
+    # Feast cần file batch source đã tồn tại để đọc schema khi apply
+    missing_views = []
+    for view in settings.views:
+        if not (settings.published_dir / f"{view}.parquet").exists():
+            missing_views.append(view)
+    if missing_views:
+        raise RuntimeError(f"chưa có published/ cho {missing_views}; publish ít nhất một snapshot trước khi apply")
+
     log.info("feast apply")
     feast(settings, "apply")
-    stamp.write_text(digest)
+    stamp_file.write_text(fingerprint)
     return True
 
 
-def feature_store(settings: Settings):
+# ============================================================================
+# 3. Materialize vào online store
+# ============================================================================
+
+
+def feature_store(settings):
+    """Mở đối tượng FeatureStore của Feast trỏ vào feature_repo/."""
     from feast import FeatureStore
 
     return FeatureStore(repo_path=str(settings.feature_repo))
 
 
-def materialize(settings: Settings, snapshot_ts: datetime) -> None:
-    """Đẩy đúng một snapshot vào online store (cửa sổ ±1 phút quanh snapshot_ts).
+def materialize(settings, snapshot_ts: datetime) -> None:
+    """
+    Đẩy đúng MỘT snapshot vào online store: lấy các dòng có thời gian trong ±1 phút quanh snapshot_ts.
 
-    Dùng materialize có mốc tường minh thay vì materialize-incremental: dữ liệu phát lại
-    nằm ở 2019 nên mốc 'now - ttl' mặc định của incremental không áp dụng được.
+    Vì sao không dùng `feast materialize-incremental`? Lệnh đó bắt đầu từ "bây giờ trừ TTL",
+    tức năm 2026, trong khi dữ liệu phát lại nằm ở năm 2019, nên sẽ không lấy được gì.
     """
     ts = as_utc(snapshot_ts)
-    fs = feature_store(settings)
-    fs.materialize(
-        start_date=ts - timedelta(minutes=1), end_date=ts + timedelta(minutes=1), feature_views=list(settings.views)
+    store = feature_store(settings)
+    store.materialize(
+        start_date=ts - timedelta(minutes=1),
+        end_date=ts + timedelta(minutes=1),
+        feature_views=list(settings.views),
     )
 
 
-def online_db_path(settings: Settings) -> Path:
+def online_db_path(settings) -> Path:
+    """File SQLite của online store."""
     return settings.root / "data" / "online_store.db"
 
 
-def publish(
-    settings: Settings, store: MetricsStore, snapshot_ts: datetime, run_id: str, source_dir: Path | None = None
-) -> dict:
-    source_dir = source_dir or settings.staging_snapshot_dir(snapshot_ts)
-    counts = merge_into_published(settings, snapshot_ts, source_dir)
+def publish(settings, store, snapshot_ts: datetime, run_id: str, source_dir: Path | None = None) -> dict:
+    """
+    Publish một snapshot: ghi vào published/, apply nếu cần, materialize nếu nên.
+
+    Không materialize nếu snapshot này CŨ HƠN snapshot đang phục vụ online
+    (ví dụ duyệt tay một snapshot cũ): nếu không, online store sẽ bị lùi về dữ liệu cũ.
+    """
+    if source_dir is None:
+        source_dir = settings.staging_snapshot_dir(snapshot_ts)
+
+    rows_per_view = merge_into_published(settings, snapshot_ts, source_dir)
     ensure_applied(settings)
-    serving = store.serving_snapshot(exclude_run=run_id)
-    ts = as_utc(snapshot_ts)
-    do_materialize = serving is None or ts >= serving
-    if do_materialize:
+
+    serving = store.serving_snapshot(exclude_run=run_id)  # snapshot đang phục vụ online
+    this_snapshot = as_utc(snapshot_ts)
+    should_materialize = serving is None or this_snapshot >= serving
+
+    if should_materialize:
         materialize(settings, snapshot_ts)
     else:
-        # Snapshot cũ hơn snapshot đang phục vụ (ví dụ duyệt tay sau này): chỉ vào offline.
-        log.info("bỏ qua materialize: %s cũ hơn snapshot đang phục vụ %s", ts, serving)
-    store.update_run(run_id, status="published", published_at=utcnow(), materialized=do_materialize)
-    return {"rows": counts, "materialized": do_materialize}
+        log.info("bỏ qua materialize: %s cũ hơn snapshot đang phục vụ %s", this_snapshot, serving)
+
+    store.update_run(run_id, status="published", published_at=utcnow(), materialized=should_materialize)
+    return {"rows": rows_per_view, "materialized": should_materialize}
 
 
-def clear_online(settings: Settings) -> None:
-    """Xóa mọi hàng trong các bảng online (giữ bảng, vì tiến trình khác có thể đang mở file)."""
-    import sqlite3
+# ============================================================================
+# 4. Khôi phục online store
+# ============================================================================
 
-    db = online_db_path(settings)
-    if not db.exists():
+
+def clear_online(settings) -> None:
+    """
+    Xóa mọi dòng trong các bảng của online store.
+    Không xóa file .db vì trên Windows file đang mở thì không xóa được.
+    """
+    db_file = online_db_path(settings)
+    if not db_file.exists():
         return
-    con = sqlite3.connect(db, timeout=30)
+
+    project = feature_store(settings).project  # Feast đặt tên bảng là <project>_<view>
+    conn = sqlite3.connect(db_file, timeout=30)
     try:
-        tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-        project = feature_store(settings).project
-        for t in tables:
-            if t.startswith(f"{project}_"):
-                con.execute(f'DELETE FROM "{t}"')
-        con.commit()
+        tables = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        for (table_name,) in tables:
+            if table_name.startswith(project + "_"):
+                conn.execute(f'DELETE FROM "{table_name}"')
+        conn.commit()
     finally:
-        con.close()
+        conn.close()
 
 
-def restore_online(settings: Settings, store: MetricsStore) -> datetime | None:
-    """Dựng lại online store từ snapshot tốt gần nhất trong published/."""
-    good = store.published_runs(limit=1)
+def restore_online(settings, store) -> datetime | None:
+    """
+    Dựng lại online store từ snapshot đã publish gần nhất.
+    Trả về snapshot_ts đã khôi phục, hoặc None nếu không có snapshot nào.
+    """
+    latest_good = store.published_runs(limit=1)
     clear_online(settings)
-    if not good:
+    if not latest_good:
         log.warning("không có snapshot đã publish nào để khôi phục")
         return None
+
+    good_run = latest_good[0]
     ensure_applied(settings)
-    ts = good[0]["snapshot_ts"]
-    materialize(settings, ts)
-    store.update_run(good[0]["run_id"], materialized=True)
-    log.info("đã khôi phục online store về snapshot %s", ts)
-    return ts
-
-
-def now_utc() -> datetime:
-    return datetime.now(UTC)
+    materialize(settings, good_run["snapshot_ts"])
+    store.update_run(good_run["run_id"], materialized=True)
+    log.info("đã khôi phục online store về snapshot %s", good_run["snapshot_ts"])
+    return good_run["snapshot_ts"]

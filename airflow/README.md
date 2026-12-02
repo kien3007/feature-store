@@ -9,7 +9,9 @@ nên image `fsmon-airflow` tách hai môi trường:
 | Airflow | Python hệ thống của image `apache/airflow:3.3.2-python3.11` | Airflow + provider chuẩn, theo constraints chính thức |
 | Pipeline | `/opt/fsmon-venv` | Cài từ `uv.lock` của repo: Feast, DuckDB, Evidently, fsmon |
 
-DAG chỉ gọi `$FSMON_PYTHON -m fsmon.cli ...` qua BashOperator, nên hai bộ phụ thuộc không bao giờ trộn nhau.
+Mỗi task trong DAG là một `ExternalPythonOperator` (`@task.external_python`, task `gate` dùng `@task.branch_external_python`):
+Airflow chạy hàm của task bằng `$FSMON_PYTHON` (`/opt/fsmon-venv/bin/python`), hàm đó gọi thẳng `fsmon.tasks`.
+Hai bộ phụ thuộc không bao giờ trộn nhau, và CLI `fsmon` gọi cùng các hàm trong `fsmon.tasks` nên chạy tay và chạy trong Airflow đi chung một đường code.
 Mã nguồn được mount tại `/opt/project`; sửa code không cần build lại image, chỉ cần build lại khi `uv.lock` đổi.
 
 ```bash

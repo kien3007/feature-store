@@ -1,133 +1,201 @@
-"""PSI và mean_shift_z so với baseline gộp từ các snapshot đã publish."""
+"""
+Check độ lệch phân phối (drift) của các feature số, so với baseline:
+  - psi          : Population Stability Index, đo phân phối thay đổi bao nhiêu
+  - mean_shift_z : trung bình dịch đi bao nhiêu lần độ lệch chuẩn
+  - mean         : giá trị trung bình (chỉ ghi nhận, để vẽ biểu đồ)
 
-from __future__ import annotations
+Drift chỉ CẢNH BÁO (advisory), không chặn snapshot, vì hành vi khách hàng
+có thể thay đổi thật chứ không phải lỗi dữ liệu.
+"""
 
 import math
 
 import numpy as np
 
-from fsmon.checks import INFO, ViewContext, grade, numeric
-from fsmon.store import Metric
+from fsmon.checks import INFO, grade, is_numeric, new_metric
 
+# Số rất nhỏ thay cho tỷ lệ 0, để không phải chia cho 0 hay tính log(0)
 EPS = 1e-4
 
 
-def psi(expected: np.ndarray, actual: np.ndarray, bins: int = 10) -> float:
-    """PSI = sum (a_i - e_i) * ln(a_i / e_i).
+def psi(expected, actual, bins: int = 10) -> float:
+    """
+    Tính PSI giữa dữ liệu baseline (expected) và dữ liệu mới (actual).
 
-    Bin theo phân vị của baseline (bỏ cạnh trùng), cộng một bin riêng cho null/NaN.
-    Tỷ lệ rỗng được cộng EPS để tránh chia cho 0.
+        PSI = tổng của (a_i - e_i) * ln(a_i / e_i)
+
+    với e_i, a_i là tỷ lệ dòng rơi vào ô thứ i của baseline và của dữ liệu mới.
+    Quy ước: PSI < 0.1 là ổn, 0.1 - 0.25 là lệch vừa, > 0.25 là lệch mạnh.
     """
     expected = np.asarray(expected, dtype="float64")
     actual = np.asarray(actual, dtype="float64")
-    e_fin, a_fin = expected[np.isfinite(expected)], actual[np.isfinite(actual)]
     if len(expected) == 0 or len(actual) == 0:
         return float("nan")
-    if len(e_fin):
-        edges = np.unique(np.quantile(e_fin, np.linspace(0, 1, bins + 1)[1:-1]))
+
+    # Bước 1: tách giá trị hợp lệ; null/NaN sẽ được đếm vào một ô riêng
+    expected_values = expected[np.isfinite(expected)]
+    actual_values = actual[np.isfinite(actual)]
+
+    # Bước 2: chia ô theo phân vị của baseline (10 ô thì cắt ở 10%, 20%, ..., 90%).
+    #         Bỏ các mốc cắt trùng nhau (xảy ra khi nhiều giá trị bằng nhau).
+    if len(expected_values) > 0:
+        cut_percentiles = np.linspace(0, 1, bins + 1)[1:-1]
+        edges = np.unique(np.quantile(expected_values, cut_percentiles))
     else:
         edges = np.array([])
-    e_counts = np.bincount(np.searchsorted(edges, e_fin, side="right"), minlength=len(edges) + 1)
-    a_counts = np.bincount(np.searchsorted(edges, a_fin, side="right"), minlength=len(edges) + 1)
-    e = np.append(e_counts, len(expected) - len(e_fin)) / len(expected)
-    a = np.append(a_counts, len(actual) - len(a_fin)) / len(actual)
-    e = np.where(e == 0, EPS, e)
-    a = np.where(a == 0, EPS, a)
-    return float(np.sum((a - e) * np.log(a / e)))
+    bin_count = len(edges) + 1
+
+    # Bước 3: đếm số giá trị rơi vào mỗi ô
+    expected_counts = np.bincount(np.searchsorted(edges, expected_values, side="right"), minlength=bin_count)
+    actual_counts = np.bincount(np.searchsorted(edges, actual_values, side="right"), minlength=bin_count)
+
+    # Bước 4: thêm ô thứ (bin_count + 1) cho null/NaN, rồi đổi số đếm thành tỷ lệ
+    expected_null = len(expected) - len(expected_values)
+    actual_null = len(actual) - len(actual_values)
+    expected_share = np.append(expected_counts, expected_null) / len(expected)
+    actual_share = np.append(actual_counts, actual_null) / len(actual)
+
+    # Bước 5: ô có tỷ lệ 0 thì thay bằng số rất nhỏ
+    expected_share = np.where(expected_share == 0, EPS, expected_share)
+    actual_share = np.where(actual_share == 0, EPS, actual_share)
+
+    # Bước 6: áp công thức PSI
+    return float(np.sum((actual_share - expected_share) * np.log(actual_share / expected_share)))
 
 
-def mean_shift_z(expected: np.ndarray, actual: np.ndarray) -> float | None:
-    e = np.asarray(expected, dtype="float64")
-    a = np.asarray(actual, dtype="float64")
-    e, a = e[np.isfinite(e)], a[np.isfinite(a)]
-    if len(e) < 2 or len(a) == 0:
+def mean_shift_z(expected, actual) -> float | None:
+    """
+    |trung bình mới - trung bình baseline| / độ lệch chuẩn của baseline.
+    Trả về None nếu không đủ dữ liệu để tính.
+    """
+    expected = np.asarray(expected, dtype="float64")
+    actual = np.asarray(actual, dtype="float64")
+    expected = expected[np.isfinite(expected)]
+    actual = actual[np.isfinite(actual)]
+    if len(expected) < 2 or len(actual) == 0:
         return None
-    sd = float(np.std(e, ddof=1))
-    diff = abs(float(np.mean(a)) - float(np.mean(e)))
-    if sd == 0:
-        return 0.0 if diff == 0 else math.inf
-    return diff / sd
+
+    baseline_std = float(np.std(expected, ddof=1))
+    mean_difference = abs(float(np.mean(actual)) - float(np.mean(expected)))
+    if baseline_std == 0:
+        # Baseline là hằng số: trung bình không đổi thì 0, đổi thì vô cùng lớn
+        if mean_difference == 0:
+            return 0.0
+        return math.inf
+    return mean_difference / baseline_std
 
 
-def _col(ctx: ViewContext, rel: str, f: str) -> np.ndarray:
-    res = ctx.con.execute(f'SELECT CAST("{f}" AS DOUBLE) AS v FROM {rel}').fetchnumpy()["v"]
-    # Giá trị null trả về dạng masked array: đổi thành NaN để vào bin null.
-    return np.ma.filled(np.ma.asarray(res, dtype="float64"), np.nan)
+def read_column(ctx, table_sql: str, feature: str) -> np.ndarray:
+    """Đọc một cột thành mảng số thực; ô trống (null) thành NaN."""
+    result = ctx.con.execute(f'SELECT CAST("{feature}" AS DOUBLE) AS v FROM {table_sql}').fetchnumpy()["v"]
+    # DuckDB trả cột có null dưới dạng "masked array"; đổi phần bị che thành NaN
+    return np.ma.filled(np.ma.asarray(result, dtype="float64"), np.nan)
 
 
-def drift_checks(ctx: ViewContext) -> list[Metric]:
-    feats = [
-        f
-        for f, spec in ctx.features.items()
-        if f in ctx.usable and numeric(spec["type"]) and not spec.get("categorical") and spec.get("drift", True)
-    ]
-    if not feats:
+def drift_checks(ctx) -> list:
+    """Tính psi, mean_shift_z và mean cho mọi feature số (không tính cho feature phân loại)."""
+    # Chọn các feature cần tính drift
+    features_to_check = []
+    for feature, spec in ctx.features.items():
+        if feature not in ctx.usable:
+            continue
+        if not is_numeric(spec["type"]):
+            continue
+        if spec.get("categorical"):
+            continue
+        if not spec.get("drift", True):
+            continue
+        features_to_check.append(feature)
+    if not features_to_check:
         return []
-    psi_cfg, z_cfg = ctx.cfg("psi"), ctx.cfg("mean_shift_z")
-    base_rel = ctx.baseline_rel()
-    out: list[Metric] = []
-    if base_rel is None:
-        for f in feats:
-            out.append(
-                ctx.metric(
+
+    psi_cfg = ctx.cfg("psi")
+    z_cfg = ctx.cfg("mean_shift_z")
+    baseline_sql = ctx.baseline_table()
+    metrics = []
+
+    # Chưa có baseline: ghi metric rỗng ở trạng thái info
+    if baseline_sql is None:
+        for feature in features_to_check:
+            metrics.append(
+                new_metric(
+                    ctx,
                     "drift",
                     "psi",
                     None,
                     INFO,
-                    feature=f,
+                    feature=feature,
                     warn=psi_cfg["warn"],
                     fail=psi_cfg["fail"],
                     relative=True,
                     detail="no baseline",
                 )
             )
-            out.append(
-                ctx.metric(
+            metrics.append(
+                new_metric(
+                    ctx,
                     "drift",
                     "mean_shift_z",
                     None,
                     INFO,
-                    feature=f,
+                    feature=feature,
                     warn=z_cfg["warn"],
                     fail=z_cfg["fail"],
                     relative=True,
                     detail="no baseline",
                 )
             )
-        return out
+        return metrics
 
-    for f in feats:
-        e, a = _col(ctx, base_rel, f), _col(ctx, ctx.staging_rel, f)
-        p = psi(e, a, int(psi_cfg.get("bins", 10)))
-        p_val = None if math.isnan(p) else p
-        out.append(
-            ctx.metric(
+    for feature in features_to_check:
+        baseline_values = read_column(ctx, baseline_sql, feature)
+        current_values = read_column(ctx, ctx.staging_table(), feature)
+
+        # PSI
+        psi_value = psi(baseline_values, current_values, int(psi_cfg.get("bins", 10)))
+        if math.isnan(psi_value):
+            psi_value = None
+        metrics.append(
+            new_metric(
+                ctx,
                 "drift",
                 "psi",
-                p_val,
-                grade(p_val, psi_cfg["warn"], psi_cfg["fail"]),
-                feature=f,
+                psi_value,
+                grade(psi_value, psi_cfg["warn"], psi_cfg["fail"]),
+                feature=feature,
                 warn=psi_cfg["warn"],
                 fail=psi_cfg["fail"],
                 relative=True,
             )
         )
-        z = mean_shift_z(e, a)
-        z_val = None if z is None else (1e9 if math.isinf(z) else z)
-        mean_a = float(np.nanmean(a)) if np.isfinite(a).any() else None
-        out.append(
-            ctx.metric(
+
+        # Mean shift (vô cùng lớn thì ghi 1e9 vì cơ sở dữ liệu không lưu được vô cực)
+        z_value = mean_shift_z(baseline_values, current_values)
+        if z_value is not None and math.isinf(z_value):
+            z_value = 1e9
+
+        if np.isfinite(current_values).any():
+            current_mean = float(np.nanmean(current_values))
+        else:
+            current_mean = None
+
+        metrics.append(
+            new_metric(
+                ctx,
                 "drift",
                 "mean_shift_z",
-                z_val,
-                grade(z_val, z_cfg["warn"], z_cfg["fail"]),
-                feature=f,
+                z_value,
+                grade(z_value, z_cfg["warn"], z_cfg["fail"]),
+                feature=feature,
                 warn=z_cfg["warn"],
                 fail=z_cfg["fail"],
                 relative=True,
-                detail=None if mean_a is None else f"mean={mean_a:.6g}",
+                detail=None if current_mean is None else f"mean={current_mean:.6g}",
             )
         )
-        if mean_a is not None:
-            out.append(ctx.metric("drift", "mean", mean_a, INFO, feature=f))
-    return out
+
+        # Trung bình: chỉ ghi nhận, để vẽ biểu đồ trên Grafana
+        if current_mean is not None:
+            metrics.append(new_metric(ctx, "drift", "mean", current_mean, INFO, feature=feature))
+
+    return metrics
